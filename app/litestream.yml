@@ -1,0 +1,9 @@
+dbs:
+  - path: ${DATABASE_FILE}
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: passline
+        endpoint: ${LITESTREAM_ENDPOINT}   # e.g. Cloudflare R2 endpoint
+        retention: 720h
+        snapshot-interval: 24h

@@ -1,0 +1,196 @@
+import { test, expect, type Page } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+
+const SHOTS = '../docs/screenshots';
+mkdirSync(SHOTS, { recursive: true });
+
+const uniq = () => `e2e-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@example.com`;
+
+async function signUp(page: Page, org = 'Harbor & Pine Industrial Supply') {
+  await page.goto('/signup');
+  await page.getByLabel('Company name').fill(org);
+  await page.getByLabel('Your name').fill('Jordan Reyes');
+  await page.getByLabel('Work email').fill(uniq());
+  await page.getByLabel('Password').fill('a-very-long-password');
+  await page.getByRole('button', { name: 'Create Workspace' }).click();
+  await expect(page).toHaveURL(/\/app/);
+}
+
+/** Every visible form control has an accessible name; every button too; one h1; no images without alt. */
+async function auditA11y(page: Page) {
+  const problems = await page.evaluate(() => {
+    const out: string[] = [];
+    const visible = (el: Element) => {
+      const r = (el as HTMLElement).getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+    };
+    document.querySelectorAll('input:not([type=hidden]), select, textarea').forEach((el) => {
+      const id = el.id;
+      const labelled = (id && document.querySelector(`label[for="${id}"]`)) || el.closest('label') || el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
+      if (!labelled) out.push(`unlabelled control ${el.outerHTML.slice(0, 80)}`);
+    });
+    document.querySelectorAll('button, a[href]').forEach((el) => {
+      if (!visible(el)) return;
+      const name = (el.textContent ?? '').trim() || el.getAttribute('aria-label') || el.querySelector('svg title, img[alt]');
+      if (!name) out.push(`nameless ${el.tagName} ${el.outerHTML.slice(0, 80)}`);
+    });
+    document.querySelectorAll('img:not([alt])').forEach((el) => out.push(`img without alt ${el.outerHTML.slice(0, 60)}`));
+    const h1s = document.querySelectorAll('h1').length;
+    if (h1s !== 1) out.push(`expected 1 h1, found ${h1s}`);
+    if (!document.documentElement.lang) out.push('missing html lang');
+    if (document.documentElement.scrollWidth > window.innerWidth + 1) out.push(`horizontal overflow ${document.documentElement.scrollWidth} > ${window.innerWidth}`);
+    return out;
+  });
+  expect(problems, problems.join('\n')).toEqual([]);
+}
+
+test('landing page is accessible and links to signup', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Tariff surcharges your customers can check');
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/01-landing.png`, fullPage: true });
+  await page.getByRole('link', { name: 'Start 30-Day Free Trial' }).first().click();
+  await expect(page).toHaveURL(/\/signup/);
+  await auditA11y(page);
+});
+
+test('skip link and keyboard focus are visible', async ({ page }) => {
+  await page.goto('/');
+  await page.keyboard.press('Tab');
+  const skip = page.getByRole('link', { name: 'Skip to content' });
+  await expect(skip).toBeFocused();
+  const box = await skip.boundingBox();
+  expect(box && box.y >= 0).toBeTruthy();
+  await page.keyboard.press('Tab');
+  const outline = await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle);
+  expect(outline).not.toBe('none');
+});
+
+test('signup validation shows inline errors', async ({ page }) => {
+  await page.goto('/signup');
+  await page.getByLabel('Work email').fill('not-an-email');
+  await page.getByRole('button', { name: 'Create Workspace' }).click();
+  await expect(page.getByText('Enter a valid email')).toBeVisible();
+  await expect(page.getByLabel('Work email')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByLabel('Work email')).toHaveValue('not-an-email');
+});
+
+test('full flow: sample catalog → schedule → publish → customer notice → drift', async ({ page, context }) => {
+  await signUp(page);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Set up');
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/02-onboarding.png`, fullPage: true });
+
+  await page.getByRole('button', { name: 'Load Sample Catalog' }).click();
+  await expect(page.locator('.flash', { hasText: 'Sample catalog loaded' })).toBeVisible();
+  await expect(page.getByText('Annual tariff exposure')).toBeVisible();
+  await auditA11y(page);
+
+  // Publish a schedule dated while the Section 122 surcharge was still in force.
+  await page.goto('/app/schedules');
+  await page.getByLabel('Effective date').fill('2026-06-01');
+  await page.getByLabel('Note to customers').fill('Reflects measures in force on June 1, 2026.');
+  await page.getByRole('button', { name: 'Calculate Draft' }).click();
+  await expect(page.locator('.flash', { hasText: 'Draft calculated' })).toBeVisible();
+  await expect(page.getByText('Compared with nothing published')).toBeVisible();
+  await auditA11y(page);
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: /Publish Version 1/ }).click();
+  await expect(page.locator('.flash', { hasText: 'Schedule published' })).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/05-schedule-published.png`, fullPage: false });
+
+  const link = await page.getByLabel('Customer notice link').inputValue();
+  expect(link).toMatch(/\/n\/[A-Za-z0-9_-]{20,}/);
+
+  // Customer view in a fresh, signed-out context.
+  const anon = await context.browser()!.newContext();
+  const customer = await anon.newPage();
+  await customer.goto(link);
+  await expect(customer.getByRole('heading', { level: 1 })).toHaveText('Harbor & Pine Industrial Supply');
+  await expect(customer.getByText('Reflects measures in force on June 1, 2026.')).toBeVisible();
+  await expect(customer.getByRole('link', { name: 'Section 232' }).first()).toBeVisible();
+  await auditA11y(customer);
+  await customer.screenshot({ path: `${SHOTS}/06-customer-notice.png`, fullPage: false });
+  await anon.close();
+
+  // Section 122 has since expired, so the overview shows over-collection.
+  await page.goto('/app');
+  await expect(page.getByRole('heading', { name: 'Drift on the live schedule' })).toBeVisible();
+  await expect(page.locator('.stat-over')).toBeVisible();
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/03-overview.png`, fullPage: true });
+
+  await page.getByRole('link', { name: 'See all drifting SKUs' }).click();
+  await expect(page).toHaveURL(/status=drift/);
+  await expect(page.locator('.chip-over', { hasText: 'Over-collecting' }).first()).toBeVisible();
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/04-catalog-drift.png`, fullPage: false });
+
+  // Product detail shows the duty stack with sources.
+  await page.goto('/app/catalog?q=FB-HX-0516');
+  await page.getByRole('link', { name: 'FB-HX-0516' }).click();
+  await expect(page.getByRole('heading', { name: /Duty stack/ })).toBeVisible();
+  await expect(page.getByText('Not stacked:')).toBeVisible();
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/07-sku-detail.png`, fullPage: true });
+
+  // Correct the schedule: draft for today and publish; drift clears.
+  await page.goto('/app/schedules');
+  await page.getByRole('button', { name: 'Calculate Draft' }).click();
+  await expect(page.getByText('Compared with version 1')).toBeVisible();
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: /Publish Version 2/ }).click();
+  await page.goto('/app');
+  await expect(page.getByText(/Every surcharge on version 2 matches/)).toBeVisible();
+
+  // The v2 notice explains what changed for customers.
+  await page.goto('/app/schedules');
+  await page.getByRole('link', { name: 'Version 2' }).click();
+  const link2 = await page.getByLabel('Customer notice link').inputValue();
+  await page.goto(link2);
+  await expect(page.getByRole('heading', { name: 'What changed since version 1' })).toBeVisible();
+  await expect(page.getByText('No longer applied:')).toBeVisible();
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/11-notice-changes.png`, fullPage: false });
+
+  await page.goto('/app/refunds');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Refund pass-back worksheet');
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/12-refunds.png`, fullPage: true });
+
+  for (const url of ['/app/measures', '/app/settings', '/app/catalog/import', '/app/catalog/new', '/app/measures/new']) {
+    await page.goto(url);
+    await auditA11y(page);
+  }
+  await page.goto('/app/measures');
+  await page.screenshot({ path: `${SHOTS}/08-measures.png`, fullPage: true });
+});
+
+test('CSV import via file picker', async ({ page }) => {
+  await signUp(page, 'Import Co');
+  await page.goto('/app/catalog/import');
+  await page.getByLabel('CSV file').setInputFiles({
+    name: 'catalog.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('sku,description,hts,origin,unit value,unit price,annual units\nAA-1,Widget,8536.20.0040,CN,5,12,100\nAA-2,Gadget,7616.99.5190,MX,20,45,40\n'),
+  });
+  await expect(page.getByLabel('CSV contents')).toHaveValue(/AA-2/);
+  await page.getByRole('button', { name: 'Import SKUs' }).click();
+  await expect(page.locator('.flash', { hasText: 'Import complete: 2 added, 0 updated.' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'AA-1' })).toBeVisible();
+});
+
+test.describe('mobile', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  test('landing, overview and notice fit a phone screen', async ({ page }) => {
+    await page.goto('/');
+    await auditA11y(page);
+    await page.screenshot({ path: `${SHOTS}/09-mobile-landing.png`, fullPage: false });
+    await signUp(page, 'Mobile Co');
+    await page.getByRole('button', { name: 'Load Sample Catalog' }).click();
+    await expect(page.getByText('Annual tariff exposure')).toBeVisible();
+    await auditA11y(page);
+    await page.screenshot({ path: `${SHOTS}/10-mobile-overview.png`, fullPage: false });
+  });
+});
