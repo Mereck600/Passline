@@ -12,7 +12,8 @@
     "e2e": "playwright test",
     "stress": "node scripts/stress.mjs",
     "check": "npm run typecheck && npm test && npm run e2e",
-    "bench": "tsx scripts/bench-eval.mts"
+    "bench": "tsx scripts/bench-eval.mts",
+    "feed": "tsx scripts/feed.mts"
   },
   "license": "UNLICENSED",
   "type": "module",

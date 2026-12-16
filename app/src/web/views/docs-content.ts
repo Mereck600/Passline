@@ -281,7 +281,8 @@ ${note(html`<p>Exported text that begins with <span class="mono">=</span>, <span
       {
         id: 'library',
         title: 'The starter library',
-        body: html`<p>Each new workspace gets its own copy of a starter library of US measures. Each measure cites its source, such as a USTR or CBP notice. Because the copy is yours, editing a measure never affects another company, and a library update never changes your rates without you knowing.</p>
+        body: html`<p>Each new workspace gets its own copy of the current measure library from the <a href="/docs/rate-feed">rate feed</a>. Each measure cites its source, such as a USTR or CBP notice. Because the copy is yours, editing a measure never affects another company, and a feed update never changes your rates without you knowing: it waits on the ${ui('Rate Feed')} page for you to review.</p>
+<p>In the measures list, a ${ui('Feed')} tag marks measures that come from the feed. ${ui('Custom')} marks measures you added yourself; the feed never touches those.</p>
 ${warn(html`<p>Treat the starter library as a starting point. Rates, product scope and exclusions change often, and the library cannot know your specific entries. Have your licensed customs broker confirm the measures that apply to your goods before you publish.</p>`)}
 <p>The ${ui('Status')} column shows ${ui('In force')} for measures active today, ${ui('Scheduled')} for those that start later and ${ui('Ended')} for those whose end date has passed. Ended measures stay in the list because past schedules depend on them.</p>`,
       },
@@ -344,6 +345,98 @@ ${tip(html`<p>Matching is not case-sensitive, but the spelling must agree. If a 
   },
 
   // ── Price and publish ─────────────────────────────────────────────
+  {
+    slug: 'rate-feed',
+    group: 'Set up your workspace',
+    title: 'The rate feed',
+    summary: 'How Passline keeps your measures current: reviewing feed updates, their catalog impact, automatic updates and Federal Register notices.',
+    sections: [
+      {
+        id: 'overview',
+        title: 'What the rate feed does',
+        body: html`<p>Tariff rates, scopes and dates change often. The rate feed is a maintained list of US tariff measures that Passline checks on a schedule (every 6 hours by default). When a measure in the feed is added, changed or withdrawn, Passline compares it with your workspace and lists the difference on the ${ui('Rate Feed')} page.</p>
+<p>Nothing in your workspace changes until you accept an update, unless you have turned on <a href="#auto">automatic updates</a>. When updates are waiting, a banner on the Overview tells you how many.</p>
+${note(html`<p>The feed tells you a rate changed. It doesn’t change your published schedule. After you accept an update, Passline re-evaluates every SKU and <a href="/docs/drift">drift</a> shows which surcharges to correct in your next schedule.</p>`)}`,
+      },
+      {
+        id: 'updates',
+        title: 'Kinds of update',
+        body: html`<div class="table-scroll"><table class="doc-table">
+  <thead><tr><th scope="col">Update</th><th scope="col">What happened</th><th scope="col">What accepting does</th></tr></thead>
+  <tbody>
+    <tr><td>${ui('Changed')}</td><td>The feed’s rate, scope, dates, stacking rule, source or notes differ from your copy.</td><td>Replaces your values with the feed’s. A table shows each field in your workspace next to the feed’s value.</td></tr>
+    <tr><td>${ui('New measure')}</td><td>The feed lists a measure you don’t have.</td><td>Adds it to your measures. If you already have a custom measure with the same code, accepting overwrites it with the feed’s values and links it to the feed.</td></tr>
+    <tr><td>${ui('Withdrawn')}</td><td>The measure was removed from the feed, usually because it was entered in error or replaced by one with a new code.</td><td>Deletes it from your workspace. Published schedules keep their history.</td></tr>
+  </tbody>
+</table></div>
+<p>A measure that ends on schedule is not withdrawn. Its ${ui('Effective to')} date is set instead, and it stays in your list because past schedules depend on it.</p>`,
+      },
+      {
+        id: 'impact',
+        title: 'Reading the catalog impact',
+        body: html`<p>Each update shows how many SKUs it changes and how much their justified surcharges move per year at your current annual volumes, using your workspace pass-through and rounding. For example:</p>
+<blockquote class="example"><p>Section 301 List 4A rises from 7.5% to 15%. One SKU, a steel-toe boot from China with a unit value of $24.00 and 900 units a year, carries $1.80 of List 4A duty today and $3.60 after the change. At 100% pass-through: <strong>1 SKU changes today: justified surcharges move +$1,620 a year.</strong></p></blockquote>
+<p>The comparison is made today, or on the measure’s start date if it starts later, so an announced future increase shows its full effect. When no SKU is affected, the update says so. The impact is an estimate from your catalog data, not your entry records.</p>`,
+      },
+      {
+        id: 'review',
+        title: 'Accepting or ignoring updates',
+        body: html`<ol class="doc-steps">
+  <li>Open ${ui('Rate Feed')} in the top navigation, or choose ${ui('Review Updates')} on the Overview banner.</li>
+  <li>Read each update and its catalog impact. Choose ${ui('Open your measure')} to see your full copy.</li>
+  <li>Choose ${ui('Accept Change')}, ${ui('Add Measure')} or ${ui('Remove Measure')} to apply it, or ${ui('Ignore')} to leave your measure as it is.</li>
+  <li>To apply everything at once, choose ${ui('Accept All')}. This includes withdrawals.</li>
+</ol>
+<p>Ignoring an update hides that version of it. If the feed changes the same measure again later, the new change appears as a fresh update. Every accept and ignore is recorded in the <a href="/docs/settings#activity">activity log</a>.</p>`,
+      },
+      {
+        id: 'local-edits',
+        title: 'Your own edits',
+        body: html`<p>You can edit any measure, including ones from the feed, for example to narrow its HTS scope after your broker confirms an exclusion. The feed won’t overwrite your edit. If the feed later changes that measure, the update compares the feed’s new values with your edited ones, so you can decide which to keep.</p>
+<p>If you delete a feed measure, it doesn’t come back as a new measure on the next check. It is offered again only if the feed changes it.</p>`,
+      },
+      {
+        id: 'auto',
+        title: 'Automatic updates',
+        body: html`<p>In ${path('Settings', 'Rate feed updates')} you can choose ${ui('Apply new and changed measures automatically')}. New and changed measures are then applied as soon as the feed delivers them, and recorded in the activity log as made by System.</p>
+${warn(html`<p>Withdrawn measures always wait for a person, even with automatic updates on, because accepting one deletes a measure. Automatic updates change your measures and therefore your drift figures, but they never publish a schedule.</p>`)}`,
+      },
+      {
+        id: 'notices',
+        title: 'Federal Register notices',
+        body: html`<p>The ${ui('Rate Feed')} page also lists recent documents published in the Federal Register by USTR, CBP, the Bureau of Industry and Security and the White House. Each links to the official document and shows its publication date, type and, when known, its effective date.</p>
+<p>Three filters sit above the list:</p>
+<ul>
+  <li><strong>${ui('Tariff actions')}</strong> (the default) shows notices about tariff actions such as Section 301, Section 232, IEEPA or additional duties. Routine paperwork, such as information-collection requests, broker exam dates and user-fee changes, is hidden.</li>
+  <li><strong>${ui('Mention my SKUs')}</strong> shows tariff actions that name a country or HTS code your catalog carries. A tag shows how many of your SKUs match, for example ${ui('3 of your SKUs · CN')}. When a notice names both countries and HTS codes, a SKU must match both.</li>
+  <li><strong>${ui('All')}</strong> shows everything collected, including the hidden paperwork.</li>
+</ul>
+<p>Matching reads the notice’s title and summary, so it can miss products described only in a notice’s annex, and it can’t tell which products a notice covers if it names neither a country nor an HTS code. Treat a match as a prompt to read the notice, not a ruling.</p>
+<p>Notices are early warnings. Passline doesn’t change measures from them, because a notice usually needs interpretation before it becomes a rate. If a notice affects your products before the feed reflects it, <a href="/docs/measures#add-edit">edit the measure</a> yourself.</p>`,
+      },
+      {
+        id: 'email',
+        title: 'Email notifications',
+        body: html`<p>After each feed check, Passline emails everyone in the workspace who has notifications on, if something is new for that workspace:</p>
+<ul>
+  <li>updates waiting for review, each with its catalog impact;</li>
+  <li>updates applied automatically, if <a href="#auto">automatic updates</a> are on;</li>
+  <li>new tariff notices that mention your SKUs.</li>
+</ul>
+<p>You get at most one email per check, and never the same one twice. If nothing has changed since the last email, none is sent. Notifications are on by default for every user. Turn them off in ${path('Settings', 'Email notifications')}, or choose ${ui('unsubscribe')} at the bottom of any email. ${ui('Send Test Email')} in the same panel checks that email reaches you, and the panel lists your recent emails with their delivery status.</p>`,
+      },
+      {
+        id: 'checks',
+        title: 'Checks and failures',
+        body: html`<p>The ${ui('Check history')} panel lists recent checks with their result. Choose ${ui('Check Now')} to run one straight away; checks are limited to one a minute.</p>
+<ul>
+  <li><strong>OK.</strong> The feed was read; the counts show how many measures were new, changed or withdrawn in it.</li>
+  <li><strong>Partial.</strong> The feed was read but Federal Register notices couldn’t be fetched. Your measures are unaffected.</li>
+  <li><strong>Failed.</strong> The feed couldn’t be read or didn’t pass validation. Passline rejects the whole feed and keeps its last good copy, so a bad or empty feed can never remove your measures.</li>
+</ul>`,
+      },
+    ],
+  },
   {
     slug: 'calculations',
     group: 'Price and publish',
@@ -624,9 +717,15 @@ ${note(html`<p>The notice never shows your unit customs value, sell price, volum
     <tr><td>Default pass-through</td><td>100%</td><td>0% to 150%</td><td>Justified surcharges and the starting value for new drafts</td></tr>
     <tr><td>Round surcharges up to</td><td>Nearest cent</td><td>1¢, 5¢, 10¢, 25¢ or $1</td><td>Every surcharge calculation</td></tr>
     <tr><td>Drift threshold</td><td>0.5% of price</td><td>0% to 50%</td><td>Deciding whether a difference counts as <a href="/docs/drift#threshold">drift</a></td></tr>
+    <tr><td>Rate feed updates</td><td>Review each update</td><td>Review, or apply automatically</td><td>Whether <a href="/docs/rate-feed#auto">feed changes</a> wait for a person</td></tr>
   </tbody>
 </table></div>
 <p>Changes apply immediately to the catalog and Overview. They never change a published schedule. A new company name appears on all notices, including earlier versions.</p>`,
+      },
+      {
+        id: 'notifications',
+        title: 'Email notifications',
+        body: html`<p>Each person chooses for themselves whether to get <a href="/docs/rate-feed#email">rate feed emails</a>. The ${ui('Email notifications')} panel in ${ui('Settings')} has the on/off switch, a ${ui('Send Test Email')} button, and your recent emails with their status: ${ui('Queued')}, ${ui('Sent')}, ${ui('Failed')} or ${ui('Skipped')}. An email is skipped when you unsubscribe before it goes out. Passline retries a failed email several times over a few hours before marking it ${ui('Failed')}.</p>`,
       },
       {
         id: 'team',
@@ -636,7 +735,7 @@ ${note(html`<p>The notice never shows your unit customs value, sell price, volum
       {
         id: 'activity',
         title: 'Activity log',
-        body: html`<p>Every change is recorded with who made it and when: imports, SKUs added, edited or deleted, measures created or changed (with old and new rates and dates), drafts, publications, discarded drafts and settings changes. The 30 most recent entries appear in ${ui('Settings')}, and the latest 6 on the Overview.</p>
+        body: html`<p>Every change is recorded with who made it and when: imports, SKUs added, edited or deleted, measures created or changed (with old and new rates and dates), drafts, publications, discarded drafts settings changes, and rate feed updates accepted, ignored or applied automatically (shown as made by System). The 30 most recent entries appear in ${ui('Settings')}, and the latest 6 on the Overview.</p>
 <p>Use the log to answer "who changed this rate, and when?" during an audit or a customer query.</p>`,
       },
       {

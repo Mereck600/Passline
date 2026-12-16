@@ -97,5 +97,92 @@ export const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX audit_org ON audit_log(org_id, id DESC);
+  `,  `
+  CREATE TABLE feed_measures (
+    code TEXT PRIMARY KEY COLLATE NOCASE,
+    name TEXT NOT NULL,
+    authority TEXT NOT NULL,
+    rate_bp INTEGER NOT NULL,
+    hts_prefixes TEXT NOT NULL DEFAULT '',
+    origins TEXT NOT NULL DEFAULT '*',
+    excluded_by TEXT NOT NULL DEFAULT '',
+    effective_from TEXT NOT NULL,
+    effective_to TEXT,
+    refundable INTEGER NOT NULL DEFAULT 0,
+    source_url TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','withdrawn')),
+    revision INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE feed_syncs (
+    id INTEGER PRIMARY KEY,
+    trigger TEXT NOT NULL,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('running','ok','warning','error')),
+    added INTEGER NOT NULL DEFAULT 0,
+    changed INTEGER NOT NULL DEFAULT 0,
+    withdrawn INTEGER NOT NULL DEFAULT 0,
+    notices INTEGER NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT
+  );
+  CREATE TABLE feed_notices (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    external_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    doc_type TEXT NOT NULL DEFAULT '',
+    agencies TEXT NOT NULL DEFAULT '',
+    abstract TEXT NOT NULL DEFAULT '',
+    published_on TEXT NOT NULL,
+    effective_on TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX feed_notices_published ON feed_notices(published_on DESC, id DESC);
+  CREATE TABLE feed_dismissals (
+    org_id INTEGER NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    code TEXT NOT NULL COLLATE NOCASE,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY (org_id, code)
+  );
+  ALTER TABLE measures ADD COLUMN feed_code TEXT;
+  ALTER TABLE measures ADD COLUMN feed_revision INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE orgs ADD COLUMN feed_mode TEXT NOT NULL DEFAULT 'review';
+  UPDATE measures SET feed_code = code WHERE code IN
+    ('S301-CN-L1-3','S301-CN-L4A','S232-STEEL','S232-ALU','IEEPA-CN','IEEPA-RECIP','S122-GLOBAL','S301-FL','SCN-EXCAP');
+  `,  `
+  ALTER TABLE users ADD COLUMN notify_feed INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE feed_notices ADD COLUMN relevance INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE feed_notices ADD COLUMN countries TEXT NOT NULL DEFAULT '';
+  ALTER TABLE feed_notices ADD COLUMN hts TEXT NOT NULL DEFAULT '';
+  ALTER TABLE feed_notices ADD COLUMN topics TEXT NOT NULL DEFAULT '';
+  CREATE TABLE email_outbox (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER REFERENCES orgs(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    to_addr TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    text_body TEXT NOT NULL,
+    html_body TEXT NOT NULL,
+    headers_json TEXT NOT NULL DEFAULT '{}',
+    dedupe_key TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sent','failed','skipped')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    provider_id TEXT,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    sent_at TEXT
+  );
+  CREATE INDEX email_outbox_due ON email_outbox(status, next_attempt_at);
+  CREATE INDEX email_outbox_user ON email_outbox(user_id, id DESC);
+  CREATE TABLE app_kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   `,
 ];

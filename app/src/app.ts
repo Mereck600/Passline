@@ -13,6 +13,10 @@ import { appRoutes } from './web/routes/app.js';
 import { docsRoutes } from './web/routes/docs.js';
 import { plainPage, html } from './web/html.js';
 import { todayIso } from './domain/money.js';
+import { FeedService, type FeedConfig } from './services/feed.js';
+import { Mailer, LogTransport, type MailerOptions } from './services/email.js';
+import { queueFeedDigests } from './services/notify.js';
+import { emailRoutes } from './web/routes/email.js';
 
 export interface AppOptions {
   dbFile?: string;
@@ -22,6 +26,10 @@ export interface AppOptions {
   /** Override "today" (ISO date) for deterministic tests. */
   today?: () => string;
   loginLimit?: { max: number; windowMs: number };
+  /** Live rate feed. Defaults to the built-in library with no scheduler and no network access. */
+  feed?: FeedConfig;
+  /** Outgoing email. Defaults to the log transport with no background worker. */
+  email?: Partial<MailerOptions>;
 }
 
 export interface SessionInfo {
@@ -39,6 +47,8 @@ declare module 'fastify' {
     today: () => string;
     loginLimiter: RateLimiter;
     secureCookies: boolean;
+    feed: FeedService;
+    mailer: Mailer;
   }
   interface FastifyRequest {
     session: SessionInfo | null;
@@ -83,6 +93,14 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
   app.decorate('today', opts.today ?? (() => todayIso()));
   app.decorate('loginLimiter', new RateLimiter(opts.loginLimit?.max ?? 10, opts.loginLimit?.windowMs ?? 15 * 60 * 1000));
   app.decorate('secureCookies', opts.secureCookies ?? false);
+  app.decorate('feed', new FeedService(app.repo, opts.feed ?? {}, app.log));
+  app.decorate('mailer', new Mailer(app.repo, { transport: new LogTransport(app.log), log: app.log, ...opts.email }));
+  // After each feed check: queue digests for workspaces with something new, then send what's due.
+  app.feed.onSynced = async (r) => {
+    if (r.status === 'error') return;
+    queueFeedDigests(app.repo, app.feed, app.mailer, app.today(), r.autoAppliedByOrg);
+    await app.mailer.flush();
+  };
   app.decorateRequest('session', null);
 
   await app.register(cookie);
@@ -145,6 +163,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
 
   await app.register(publicRoutes);
   await app.register(docsRoutes);
+  await app.register(emailRoutes);
   await app.register(appRoutes, { prefix: '/app' });
 
   app.setNotFoundHandler((req, reply) => {
@@ -178,8 +197,12 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
   // Hourly housekeeping.
   const timer = setInterval(() => app.repo.purgeSessions(), 3600_000);
   timer.unref();
+  app.feed.start();
+  app.mailer.start();
   app.addHook('onClose', async () => {
     clearInterval(timer);
+    app.feed.stop();
+    app.mailer.stop();
     if (!opts.db) db.close();
   });
 

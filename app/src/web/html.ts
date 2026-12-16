@@ -34,7 +34,7 @@ export interface Viewer {
   csrf: string;
 }
 
-const ASSET_VERSION = '9';
+const ASSET_VERSION = '11';
 
 function head(title: string, opts: { noindex?: boolean; description?: string } = {}) {
   return html`<meta charset="utf-8">
@@ -62,6 +62,7 @@ const NAV = [
   ['/app', 'Overview'],
   ['/app/catalog', 'Catalog'],
   ['/app/measures', 'Measures'],
+  ['/app/feed', 'Rate Feed'],
   ['/app/schedules', 'Schedules'],
   ['/app/refunds', 'Refunds'],
   ['/app/settings', 'Settings'],

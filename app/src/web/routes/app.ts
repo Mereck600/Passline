@@ -3,7 +3,7 @@ import { checkSessionCsrf, sendHtml } from '../../app.js';
 import type { Flash, Viewer } from '../html.js';
 import {
   dashboardView, catalogView, productNewView, productView, productFormFrom, importView, measuresView,
-  measureFormView, measureFormFrom, schedulesView, scheduleView, settingsView,
+  measureFormView, measureFormFrom, schedulesView, scheduleView, settingsView, feedView,
   type ProductForm, type MeasureForm,
 } from '../views/app.js';
 import { evaluateCatalog, summarize, buildScheduleLines, diffLines, policyOf } from '../../services/ledger.js';
@@ -16,6 +16,7 @@ import { buildWorksheet, type HistLine } from '../../services/refunds.js';
 import { refundableExposure } from '../../services/ledger.js';
 import { refundsView } from '../views/app.js';
 import type { BasisItem } from '../../domain/engine.js';
+import { matchNotice, RELEVANT_SCORE } from '../../domain/notices.js';
 
 const MESSAGES: Record<string, Flash> = {
   welcome: { kind: 'ok', text: 'Your workspace is ready. Load the sample catalog or import your own to begin.' },
@@ -30,18 +31,31 @@ const MESSAGES: Record<string, Flash> = {
   published: { kind: 'ok', text: 'Schedule published. Share the link below with your customers.' },
   discarded: { kind: 'ok', text: 'Draft discarded.' },
   csrf: { kind: 'error', text: 'Your form expired. Reload the page and try again.' },
+  fdismissed: { kind: 'ok', text: 'Update ignored. Passline will offer it again only if the feed changes it.' },
+  fnone: { kind: 'info', text: 'That update is no longer pending.' },
+  fskip: { kind: 'info', text: 'The feed was checked less than a minute ago. Try again shortly.' },
+  nsaved: { kind: 'ok', text: 'Notification settings saved.' },
+  tsent: { kind: 'ok', text: 'Test email queued. Its delivery status is listed below.' },
+  tlimit: { kind: 'info', text: 'A test email was queued less than a minute ago.' },
 };
 
 function flashFrom(req: FastifyRequest): Flash | null {
   const q = req.query as Record<string, string | undefined>;
   const m = q.m ? MESSAGES[q.m] : undefined;
-  if (!m) return null;
   if (q.m === 'imported' && q.n !== undefined) {
     const n = Number(q.n) || 0;
     const u = Number(q.u) || 0;
     return { kind: 'ok', text: `Import complete: ${n.toLocaleString('en-US')} added, ${u.toLocaleString('en-US')} updated.` };
   }
-  return m;
+  if (q.m === 'fapplied') {
+    const n = Number(q.n) || 0;
+    return { kind: 'ok', text: `${n} ${n === 1 ? 'update' : 'updates'} applied. Every SKU has been re-evaluated; check the overview for drift.` };
+  }
+  if (q.m === 'fsynced') {
+    const n = Number(q.n) || 0;
+    return { kind: q.e ? 'error' : 'ok', text: q.e ? 'The feed check failed. Your measures are unchanged; see the check history below.' : n ? `Feed checked: ${n} ${n === 1 ? 'measure' : 'measures'} changed in the feed.` : 'Feed checked: no changes since the last check.' };
+  }
+  return m ?? null;
 }
 
 function viewer(app: FastifyInstance, req: FastifyRequest): Viewer {
@@ -171,7 +185,7 @@ export async function appRoutes(app: FastifyInstance) {
       .filter((r) => r.drift.status !== 'ok')
       .sort((a, b) => Math.abs(b.drift.annual_impact_cents) - Math.abs(a.drift.annual_impact_cents))
       .slice(0, 10);
-    return sendHtml(reply, dashboardView(viewer(app, req), sum, drifting, app.repo.auditLog(o.id, 6), today, flashFrom(req)));
+    return sendHtml(reply, dashboardView(viewer(app, req), sum, drifting, app.repo.auditLog(o.id, 6), today, flashFrom(req), app.feed.pending(o.id).length));
   });
 
   app.post('/sample', async (req, reply) => {
@@ -309,7 +323,14 @@ export async function appRoutes(app: FastifyInstance) {
 
   // ── Measures ─────────────────────────────────────────────────────
   app.get('/measures', async (req, reply) =>
-    sendHtml(reply, measuresView(viewer(app, req), app.repo.measures(org(req).id), app.today(), flashFrom(req))),
+    sendHtml(
+      reply,
+      measuresView(viewer(app, req), app.repo.measures(org(req).id), app.today(), flashFrom(req), {
+        source: app.feed.sourceLabel,
+        lastSync: app.repo.lastGoodFeedSync()?.finished_at ?? null,
+        pending: app.feed.pending(org(req).id).length,
+      }),
+    ),
   );
 
   app.get('/measures/new', async (req, reply) => sendHtml(reply, measureFormView(viewer(app, req), null, measureFormFrom(), {})));
@@ -327,7 +348,7 @@ export async function appRoutes(app: FastifyInstance) {
   app.get('/measures/:id', async (req, reply) => {
     const m = app.repo.measure(org(req).id, idParam(req));
     if (!m) return reply.callNotFound();
-    return sendHtml(reply, measureFormView(viewer(app, req), m.id, measureFormFrom(m), {}, flashFrom(req)));
+    return sendHtml(reply, measureFormView(viewer(app, req), m.id, measureFormFrom(m), {}, flashFrom(req), m.feed_code));
   });
 
   app.post('/measures/:id', async (req, reply) => {
@@ -337,8 +358,9 @@ export async function appRoutes(app: FastifyInstance) {
     if (!existing) return reply.callNotFound();
     const { m, form, errors } = parseMeasure(body(req));
     if (m && app.repo.measures(o.id).some((x) => x.id !== id && x.code.toLowerCase() === m.code.toLowerCase())) errors.code = 'Another measure already uses this code.';
-    if (!m || Object.keys(errors).length) return sendHtml(reply, measureFormView(viewer(app, req), id, form, errors), 422);
+    if (!m || Object.keys(errors).length) return sendHtml(reply, measureFormView(viewer(app, req), id, form, errors, null, existing.feed_code), 422);
     app.repo.updateMeasure(o.id, id, m);
+    app.feed.acknowledgeLocalChange(o.id, existing);
     app.repo.audit(o.id, req.session!.user_id, 'measure.updated', `${m.code}: ${existing.rate_bp / 100}% → ${m.rate_bp / 100}%, ${m.effective_from} – ${m.effective_to ?? 'open'}`);
     return go(reply, '/app/measures?m=msaved');
   });
@@ -348,8 +370,63 @@ export async function appRoutes(app: FastifyInstance) {
     const m = app.repo.measure(o.id, idParam(req));
     if (!m) return reply.callNotFound();
     app.repo.deleteMeasure(o.id, m.id);
+    app.feed.acknowledgeLocalChange(o.id, m, true);
     app.repo.audit(o.id, req.session!.user_id, 'measure.deleted', m.code);
     return go(reply, '/app/measures?m=deleted');
+  });
+
+  // ── Rate feed ────────────────────────────────────────────────────
+  app.get('/feed', async (req, reply) => {
+    const o = org(req);
+    const today = app.today();
+    const updates = app.feed.pending(o.id);
+    return sendHtml(
+      reply,
+      feedView(viewer(app, req), {
+        org: o,
+        source: app.feed.sourceLabel,
+        intervalMinutes: app.feed.intervalMinutes,
+        noticesEnabled: app.feed.noticesEnabled,
+        updates,
+        impacts: app.feed.impacts(o, updates, today),
+        syncs: app.repo.feedSyncs(8),
+        ...noticeList(o.id, str((req.query as Record<string, string | undefined>).notices)),
+        today,
+      }, flashFrom(req)),
+    );
+  });
+
+  /** Notices for the feed page: relevant (default), only those mentioning the workspace's SKUs, or all. */
+  function noticeList(orgId: number, filter: string) {
+    const noticeFilter: 'relevant' | 'mine' | 'all' = filter === 'mine' || filter === 'all' ? filter : 'relevant';
+    if (!app.feed.noticesEnabled) return { notices: [], noticeFilter, noticeCounts: { total: 0, relevant: 0, mine: 0 } };
+    const items = app.repo.products(orgId);
+    const all = app.repo.notices(300).map((n) => ({ notice: n, skus: matchNotice({ countries: list(n.countries), hts: list(n.hts) }, items) }));
+    const relevant = all.filter((x) => x.notice.relevance >= RELEVANT_SCORE);
+    const mine = relevant.filter((x) => x.skus > 0);
+    const shown = noticeFilter === 'all' ? all : noticeFilter === 'mine' ? mine : relevant;
+    return { notices: shown.slice(0, 25), noticeFilter, noticeCounts: { total: all.length, relevant: relevant.length, mine: mine.length } };
+  }
+  const list = (s: string) => s.split(',').filter(Boolean);
+
+  app.post('/feed/sync', async (_req, reply) => {
+    const r = await app.feed.syncNow();
+    if (r.status === 'skipped') return go(reply, '/app/feed?m=fskip');
+    return go(reply, `/app/feed?m=fsynced&n=${r.added + r.changed + r.withdrawn}${r.status === 'error' ? '&e=1' : ''}`);
+  });
+
+  app.post('/feed/apply', async (req, reply) => {
+    const o = org(req);
+    const b = body(req);
+    const codes = b.all === '1' ? 'all' : [str(b.code).slice(0, 40)].filter(Boolean);
+    const n = codes.length ? app.feed.apply(o.id, req.session!.user_id, codes) : 0;
+    return go(reply, n ? `/app/feed?m=fapplied&n=${n}` : '/app/feed?m=fnone');
+  });
+
+  app.post('/feed/dismiss', async (req, reply) => {
+    const o = org(req);
+    const ok = app.feed.dismiss(o.id, req.session!.user_id, str(body(req).code).slice(0, 40));
+    return go(reply, `/app/feed?m=${ok ? 'fdismissed' : 'fnone'}`);
   });
 
   // ── Schedules ────────────────────────────────────────────────────
@@ -458,18 +535,23 @@ export async function appRoutes(app: FastifyInstance) {
   });
 
   // ── Settings ─────────────────────────────────────────────────────
-  const settingsPage = (req: FastifyRequest, reply: FastifyReply, form?: { name: string; pass_through: string; rounding: string; threshold: string }, errors: Record<string, string> = {}, code = 200) => {
+  const settingsPage = (req: FastifyRequest, reply: FastifyReply, form?: { name: string; pass_through: string; rounding: string; threshold: string; feed_mode: string }, errors: Record<string, string> = {}, code = 200) => {
     const o = org(req);
     return sendHtml(
       reply,
       settingsView(
         viewer(app, req),
         o,
-        form ?? { name: o.name, pass_through: String(o.pass_through_bp / 100), rounding: String(o.rounding_cents), threshold: String(o.drift_threshold_bp / 100) },
+        form ?? { name: o.name, pass_through: String(o.pass_through_bp / 100), rounding: String(o.rounding_cents), threshold: String(o.drift_threshold_bp / 100), feed_mode: o.feed_mode },
         errors,
         app.repo.usersByOrg(o.id),
         app.repo.auditLog(o.id, 30),
         flashFrom(req),
+        {
+          on: !!app.repo.userById(req.session!.user_id)?.notify_feed,
+          transport: app.mailer.transport.name,
+          emails: app.repo.emailsForUser(req.session!.user_id, 6),
+        },
       ),
       code,
     );
@@ -477,10 +559,35 @@ export async function appRoutes(app: FastifyInstance) {
 
   app.get('/settings', async (req, reply) => settingsPage(req, reply));
 
+  app.post('/settings/notifications', async (req, reply) => {
+    const s = req.session!;
+    const on = body(req).notify_feed === '1';
+    app.repo.setNotifyFeed(s.user_id, on);
+    app.repo.audit(s.org_id, s.user_id, on ? 'notify.subscribed' : 'notify.unsubscribed', 'rate feed emails');
+    return go(reply, '/app/settings?m=nsaved#notifications');
+  });
+
+  app.post('/settings/test-email', async (req, reply) => {
+    const s = req.session!;
+    const minute = Math.floor(Date.now() / 60_000);
+    const ok = app.mailer.enqueue({
+      org_id: s.org_id,
+      user_id: s.user_id,
+      kind: 'test',
+      to_addr: s.email,
+      subject: 'Passline test email',
+      text_body: `This is a test email from Passline for ${org(req).name}. If you can read it, email delivery works.`,
+      html_body: `<!doctype html><p>This is a test email from Passline. If you can read it, email delivery works.</p>`,
+      dedupe_key: `test:${s.user_id}:${minute}`,
+    });
+    if (ok) await app.mailer.flush();
+    return go(reply, `/app/settings?m=${ok ? 'tsent' : 'tlimit'}#notifications`);
+  });
+
   app.post('/settings', async (req, reply) => {
     const o = org(req);
     const b = body(req);
-    const form = { name: str(b.name).trim(), pass_through: str(b.pass_through).trim(), rounding: str(b.rounding), threshold: str(b.threshold).trim() };
+    const form = { name: str(b.name).trim(), pass_through: str(b.pass_through).trim(), rounding: str(b.rounding), threshold: str(b.threshold).trim(), feed_mode: str(b.feed_mode) || o.feed_mode };
     const errors: Record<string, string> = {};
     if (form.name.length < 2 || form.name.length > 120) errors.name = 'Enter your company name.';
     const pt = parseBp(form.pass_through);
@@ -489,9 +596,11 @@ export async function appRoutes(app: FastifyInstance) {
     if (![1, 5, 10, 25, 100].includes(rounding)) errors.rounding = 'Pick a rounding option.';
     const th = parseBp(form.threshold);
     if (th === null || th > 5000) errors.threshold = 'Enter a percentage from 0 to 50.';
+    if (form.feed_mode !== 'review' && form.feed_mode !== 'auto') errors.feed_mode = 'Pick how rate feed updates are handled.';
     if (Object.keys(errors).length) return settingsPage(req, reply, form, errors, 422);
-    app.repo.updateOrg(o.id, { name: form.name, pass_through_bp: pt!, rounding_cents: rounding, drift_threshold_bp: th! });
-    app.repo.audit(o.id, req.session!.user_id, 'settings.updated', `pass-through ${pt! / 100}%, rounding ${rounding}¢, threshold ${th! / 100}%`);
+    const feedMode = form.feed_mode as 'review' | 'auto';
+    app.repo.updateOrg(o.id, { name: form.name, pass_through_bp: pt!, rounding_cents: rounding, drift_threshold_bp: th!, feed_mode: feedMode });
+    app.repo.audit(o.id, req.session!.user_id, 'settings.updated', `pass-through ${pt! / 100}%, rounding ${rounding}¢, threshold ${th! / 100}%, feed updates ${feedMode === 'auto' ? 'applied automatically' : 'reviewed'}`);
     return go(reply, '/app/settings?m=saved');
   });
 }

@@ -89,6 +89,18 @@ describe('worked examples match the engine', () => {
     expect(ws.collected_cents).toBe(100 * 365);
   });
 
+  it('rate feed impact example: List 4A 7.5% → 15% on the CN boot moves +$1,620 a year', () => {
+    const boot = { hts: '6402914050', origin: 'CN', unit_value_cents: 2400 };
+    const policy = { pass_through_bp: 10000, rounding_cents: 1, drift_threshold_bp: 50 };
+    const before = computeLine(boot, library, '2026-12-15', policy);
+    const raised = library.map((m) => (m.code === 'S301-CN-L4A' ? { ...m, rate_bp: 1500 } : m));
+    const after = computeLine(boot, raised, '2026-12-15', policy);
+    expect(before.basis.find((b) => b.code === 'S301-CN-L4A')!.duty_cents).toBe(180);
+    expect(after.basis.find((b) => b.code === 'S301-CN-L4A')!.duty_cents).toBe(360);
+    expect((after.surcharge_cents - before.surcharge_cents) * 900).toBe(162000);
+    expect(text('rate-feed', 'impact')).toContain('+$1,620 a year');
+  });
+
   it('the example CSV in the import guide imports cleanly', () => {
     const body = docBySlug.get('importing')!.sections.find((s) => s.id === 'columns')!.body.value;
     const csv = /<pre class="code"><code>([\s\S]*?)<\/code><\/pre>/.exec(body)![1]!.replace(/&quot;/g, '"').replace(/&amp;/g, '&');

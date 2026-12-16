@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { MEASURE_LIBRARY } from '../src/db/seed.js';
 
 const SHOTS = '../docs/screenshots';
 mkdirSync(SHOTS, { recursive: true });
@@ -248,3 +249,55 @@ test('signed-in users reading the docs see a way back to the dashboard, not sign
   await expect(page).toHaveURL(/\/app$/);
 });
 
+
+test('rate feed: a changed measure is reviewed with its catalog impact, then accepted', async ({ page }) => {
+  await signUp(page);
+  await page.getByRole('button', { name: 'Load Sample Catalog' }).click();
+  writeFileSync(
+    'data/e2e/feed.json',
+    JSON.stringify({
+      format: 'passline-rate-feed',
+      version: 1,
+      measures: [
+        ...MEASURE_LIBRARY.filter((m) => m.code !== 'SCN-EXCAP').map((m) => (m.code === 'S301-CN-L4A' ? { ...m, rate_bp: 1500 } : m)),
+        { code: 'S232-COPPER', name: 'Section 232 copper derivatives', authority: 'Section 232', rate_bp: 5000, hts_prefixes: '7411,8544', origins: '*', effective_from: '2026-08-01', source_url: 'https://www.cbp.gov/trade' },
+      ],
+    }),
+  );
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Rate Feed' }).click();
+  await page.getByRole('button', { name: 'Check Now' }).click();
+  await expect(page.getByRole('status')).toContainText('3 measures changed in the feed');
+  await expect(page.getByRole('heading', { name: /S301-CN-L4A/ })).toBeVisible();
+  await expect(page.getByText('+$1,620')).toBeVisible();
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/17-rate-feed.png`, fullPage: true });
+
+  await page.goto('/app');
+  await expect(page.getByText('3 rate feed updates are waiting.')).toBeVisible();
+  await page.getByRole('link', { name: 'Review Updates' }).click();
+
+  const card = page.getByRole('article', { name: /S301-CN-L4A/ });
+  await card.getByRole('button', { name: 'Accept Change' }).click();
+  await expect(page.getByRole('status').first()).toContainText('1 update applied');
+  await expect(page.getByRole('article', { name: /S301-CN-L4A/ })).toHaveCount(0);
+  await page.getByRole('article', { name: /SCN-EXCAP/ }).getByRole('button', { name: 'Ignore' }).click();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await page.goto('/app/settings');
+  const panel = page.getByRole('region', { name: 'Email notifications' });
+  await expect(panel.getByRole('checkbox')).toBeChecked();
+  await panel.getByRole('button', { name: 'Send Test Email' }).click();
+  await expect(page.getByRole('region', { name: 'Email notifications' }).getByText('Passline test email')).toBeVisible();
+  await auditA11y(page);
+  await expect(page.getByRole('region', { name: 'Email notifications' })).toContainText('Logged, not delivered');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: `${SHOTS}/18-email-settings.png`, fullPage: true });
+});
+
+test.describe('rate feed on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test('fits without horizontal overflow', async ({ page }) => {
+    await signUp(page);
+    await page.goto('/app/feed');
+    await auditA11y(page);
+  });
+});

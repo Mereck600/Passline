@@ -2,7 +2,9 @@ import { html, raw, appPage, pageHead, stat, chip, field, csrfField, type Viewer
 import { fmtCents, fmtCentsWhole, fmtBp, fmtDate, fmtInt } from '../../domain/money.js';
 import { isActiveOn, type Measure, type LineResult, type DriftStatus } from '../../domain/engine.js';
 import type { DashboardSummary, EvaluatedProduct, LineDiff } from '../../services/ledger.js';
-import type { Org, Product, Schedule, ScheduleLine } from '../../repo/repo.js';
+import type { Org, Product, Schedule, ScheduleLine, MeasureRow, FeedSync, NoticeRow, OutboxRow } from '../../repo/repo.js';
+import type { FeedUpdate, FeedField } from '../../domain/feed.js';
+import type { UpdateImpact } from '../../services/feed.js';
 import type { CatalogRow } from '../../domain/csv.js';
 import type { MeasureWorksheet } from '../../services/refunds.js';
 
@@ -27,7 +29,11 @@ export function dashboardView(
   activity: { action: string; detail: string; created_at: string; user_name: string | null }[],
   today: string,
   flash: Flash | null,
+  feedPending = 0,
 ) {
+  const feedNote = feedPending
+    ? html`<div class="flash flash-info feed-banner" role="status"><span><strong>${feedPending} rate feed ${feedPending === 1 ? 'update is' : 'updates are'} waiting.</strong> A tracked measure changed. Review the effect on your catalog before accepting.</span> <a class="btn btn-sm" href="/app/feed">Review Updates</a></div>`
+    : '';
   if (sum.skuCount === 0) {
     return appPage(
       v,
@@ -73,6 +79,7 @@ export function dashboardView(
       'Overview',
       html`<a class="btn btn-primary" href="/app/schedules#new">Draft New Schedule</a>`,
     )}
+${feedNote}
 <section class="stats" aria-label="Key figures">
   ${stat('Annual tariff exposure', fmtCentsWhole(sum.annualDutyCents), `Additional duty across ${fmtInt(sum.skuCount)} SKUs at today’s rates`)}
   ${stat('Recovered by live schedule', fmtCentsWhole(sum.annualRecoveryCents), live ? `${fmtBp(sum.recoveryRateBp)} of exposure` : 'No schedule published yet')}
@@ -147,6 +154,12 @@ const ACTIONS: Record<string, string> = {
   'schedule.published': 'Schedule published',
   'schedule.discarded': 'Draft discarded',
   'settings.updated': 'Settings updated',
+  'feed.applied': 'Rate feed change accepted',
+  'feed.added': 'Measure added from rate feed',
+  'feed.removed': 'Withdrawn measure removed',
+  'feed.dismissed': 'Rate feed update ignored',
+  'notify.subscribed': 'Email notifications turned on',
+  'notify.unsubscribed': 'Email notifications turned off',
 };
 export const describeAction = (a: string) => ACTIONS[a] ?? a;
 
@@ -359,11 +372,17 @@ function windowStatus(m: Measure, today: string) {
   return chip('neutral', 'Ended');
 }
 
-export function measuresView(v: Viewer, measures: (Measure & { notes: string })[], today: string, flash: Flash | null) {
+export function measuresView(
+  v: Viewer,
+  measures: MeasureRow[],
+  today: string,
+  flash: Flash | null,
+  feed: { source: string; lastSync: string | null; pending: number } = { source: '', lastSync: null, pending: 0 },
+) {
   const rows = measures.map(
     (m) => html`<tr>
     <td><a href="/app/measures/${m.id}" class="mono">${m.code}</a></td>
-    <td>${m.name}<br><span class="muted small">${m.authority}${m.refundable ? ' · refundable' : ''}</span></td>
+    <td>${m.name}<br><span class="muted small">${m.authority}${m.refundable ? ' · refundable' : ''}</span> ${m.feed_code ? chip('neutral', 'Feed') : chip('neutral', 'Custom')}</td>
     <td class="num">${fmtBp(m.rate_bp)}</td>
     <td class="small">${m.origins === '*' ? 'All origins' : m.origins.split(',').join(', ')}<br><span class="muted">${m.hts_prefixes ? `HTS ${m.hts_prefixes.split(',').slice(0, 4).join(', ')}${m.hts_prefixes.split(',').length > 4 ? '…' : ''}` : 'All HTS'}</span></td>
     <td class="small num">${fmtDate(m.effective_from)} – ${m.effective_to ? fmtDate(m.effective_to) : 'open'}</td>
@@ -375,7 +394,7 @@ export function measuresView(v: Viewer, measures: (Measure & { notes: string })[
     '/app/measures',
     'Measures',
     html`${pageHead('Measures', 'Tariff measures', html`<a class="btn btn-primary" href="/app/measures/new">Add Measure</a>`, 'The duty engine matches every SKU against these measures by date, origin and HTS prefix, then applies the stacking rules.')}
-<div class="flash flash-info" role="note"><strong>Starter library.</strong> These measures are simplified samples with cited sources. Check every rate, scope and date against the current CBP CSMS message or Federal Register notice, or with your customs broker, before publishing a schedule.</div>
+<div class="flash flash-info" role="note"><span>Measures marked <strong>Feed</strong> come from the ${feed.source || 'rate feed'}${feed.lastSync ? `, last checked ${fmtDate(feed.lastSync.slice(0, 10))}` : ''}. ${feed.pending ? html`<a href="/app/feed">${feed.pending} ${feed.pending === 1 ? 'update is' : 'updates are'} waiting for review.</a> ` : ''}${feed.source.startsWith('Built-in') ? 'The built-in library holds simplified samples. ' : ''}Check every rate, scope and date against the current CBP CSMS message or Federal Register notice, or with your customs broker, before publishing a schedule.</span></div>
 ${measures.length
   ? html`<div class="table-scroll"><table class="ledger">
   <thead><tr><th scope="col">Code</th><th scope="col">Measure</th><th scope="col" class="num">Rate</th><th scope="col">Scope</th><th scope="col">Window</th><th scope="col">Status</th></tr></thead>
@@ -415,13 +434,14 @@ export const measureFormFrom = (m?: Measure & { notes: string }): MeasureForm =>
   notes: m?.notes ?? '',
 });
 
-export function measureFormView(v: Viewer, id: number | null, f: MeasureForm, e: Record<string, string>, flash: Flash | null = null) {
+export function measureFormView(v: Viewer, id: number | null, f: MeasureForm, e: Record<string, string>, flash: Flash | null = null, feedCode: string | null = null) {
   const action = id ? `/app/measures/${id}` : '/app/measures/new';
   return appPage(
     v,
     '/app/measures',
     id ? f.name : 'Add measure',
     html`${pageHead('Measures', id ? f.name || f.code : 'Add a measure')}
+${feedCode ? html`<div class="flash flash-info" role="note">This measure comes from the <a href="/app/feed">rate feed</a>. Your edits are kept: the feed won’t overwrite them, and a later change in the feed shows up as an update for you to review.</div>` : ''}
 <form class="panel form" method="post" action="${action}" novalidate data-submit-once data-dirty-guard>
   ${csrfField(v.csrf)}
   <div class="form-grid">
@@ -583,11 +603,12 @@ const changeChip = (k: LineDiff['kind']) =>
 export function settingsView(
   v: Viewer,
   org: Org,
-  form: { name: string; pass_through: string; rounding: string; threshold: string },
+  form: { name: string; pass_through: string; rounding: string; threshold: string; feed_mode: string },
   errors: Record<string, string>,
   users: { name: string; email: string; role: string }[],
   activity: { action: string; detail: string; created_at: string; user_name: string | null }[],
   flash: Flash | null,
+  notify: { on: boolean; transport: string; emails: OutboxRow[] } = { on: true, transport: 'log', emails: [] },
 ) {
   return appPage(
     v,
@@ -614,10 +635,35 @@ export function settingsView(
         </select>
       </div>
       ${field('Drift threshold (% of price)', 'threshold', form.threshold, { required: true, inputmode: 'decimal', error: errors.threshold, hint: 'Differences smaller than this share of the sell price are treated as in line.' })}
+      <fieldset class="field radio-group ${errors.feed_mode ? 'has-error' : ''}" id="feed">
+        <legend>Rate feed updates</legend>
+        <label><input type="radio" name="feed_mode" value="review" ${form.feed_mode !== 'auto' ? raw('checked') : ''}> Review each update before it changes a measure</label>
+        <label><input type="radio" name="feed_mode" value="auto" ${form.feed_mode === 'auto' ? raw('checked') : ''}> Apply new and changed measures automatically</label>
+        <p class="hint">Withdrawn measures always wait for review, because accepting one deletes it. Every change is recorded in the activity log.</p>
+        ${errors.feed_mode ? html`<p class="err">${errors.feed_mode}</p>` : ''}
+      </fieldset>
       <div class="form-actions"><button class="btn btn-primary" type="submit">Save Settings</button></div>
     </form>
   </section>
   <aside class="side">
+    <section class="panel" id="notifications" aria-labelledby="notify-h">
+      <h2 id="notify-h">Email notifications</h2>
+      <form class="form" method="post" action="/app/settings/notifications" data-submit-once>
+        ${csrfField(v.csrf)}
+        <label class="check"><input type="checkbox" name="notify_feed" value="1" ${notify.on ? raw('checked') : ''}> Email me when rate feed updates are waiting, or new notices mention our products</label>
+        <p class="hint">Sent to ${v.email} at most once per feed check, and only when something is new.</p>
+        <div class="form-actions"><button class="btn btn-sm" type="submit">Save</button></div>
+      </form>
+      ${notify.transport !== 'ses'
+        ? html`<p class="muted small notify-note">${notify.transport === 'off' ? 'Email is turned off on this server.' : 'Email delivery isn’t connected yet: messages are recorded below but not delivered.'}</p>`
+        : ''}
+      <form method="post" action="/app/settings/test-email" data-submit-once>${csrfField(v.csrf)}<button class="btn btn-sm" type="submit">Send Test Email</button></form>
+      ${notify.emails.length
+        ? html`<h3 class="small-h">Recent emails to you</h3><ul class="activity">${notify.emails.map(
+            (e) => html`<li><span>${e.subject}</span><br><span class="muted small">${e.created_at} UTC · ${e.status === 'sent' && e.provider_id?.startsWith('log-') ? chip('neutral', 'Logged, not delivered') : chip(EMAIL_TONE[e.status], EMAIL_LABEL[e.status])}${e.last_error ? ` ${e.last_error}` : ''}</span></li>`,
+          )}</ul>`
+        : ''}
+    </section>
     <section class="panel">
       <h2>Team</h2>
       <ul class="people">${users.map((u) => html`<li><strong>${u.name}</strong> <span class="muted">${u.email}</span> ${chip('neutral', u.role)}</li>`)}</ul>
@@ -666,6 +712,191 @@ ${sheets.map(
 </section>`,
 )}
 <p class="muted small">Estimates use each SKU’s current annual units spread evenly over the year. For credit memos, replace them with invoiced quantities from your ERP.</p>`}`,
+    flash,
+  );
+}
+
+// ── Rate feed ──────────────────────────────────────────────────────────
+
+const EMAIL_TONE = { queued: 'neutral', sent: 'ok', failed: 'over', skipped: 'neutral' } as const;
+const EMAIL_LABEL = { queued: 'Queued', sent: 'Sent', failed: 'Failed', skipped: 'Skipped' } as const;
+
+const KIND_CHIP = {
+  new: () => chip('under', 'New measure'),
+  changed: () => chip('over', 'Changed'),
+  withdrawn: () => chip('neutral', 'Withdrawn'),
+} as const;
+
+const FIELD_NAMES: Record<FeedField, string> = {
+  name: 'Name', authority: 'Legal authority', rate_bp: 'Rate', hts_prefixes: 'HTS scope', origins: 'Origins',
+  excluded_by: 'Not stacked with', effective_from: 'Effective from', effective_to: 'Effective to',
+  refundable: 'Refundable', source_url: 'Source', notes: 'Notes',
+};
+
+function fieldValue(f: FeedField, v: string | number | null): SafeHtml | string {
+  if (f === 'rate_bp') return fmtBp(Number(v));
+  if (f === 'effective_from' || f === 'effective_to') return v ? fmtDate(String(v)) : 'Open-ended';
+  if (f === 'refundable') return v ? 'Yes' : 'No';
+  if (f === 'origins') return v === '*' ? 'All origins' : String(v).split(',').join(', ');
+  if (f === 'hts_prefixes') return v ? String(v).split(',').join(', ') : 'All HTS codes';
+  if (f === 'excluded_by') return v ? String(v).split(',').join(', ') : 'None';
+  if (f === 'source_url') return v ? html`<a href="${String(v)}" rel="noopener noreferrer" target="_blank">${hostOf(String(v))}</a>` : 'None';
+  return v === null || v === '' ? '—' : String(v);
+}
+
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
+  }
+};
+
+const fmtStamp = (s: string | null) => (s ? `${fmtDate(s.slice(0, 10))}, ${s.slice(11, 16)} UTC` : 'Never');
+
+function impactLine(i: UpdateImpact | undefined, today: string) {
+  if (!i) return '';
+  const when = i.asOf === today ? 'today' : `on ${fmtDate(i.asOf)}`;
+  if (i.skus === 0) return html`<p class="feed-impact muted">No SKUs in your catalog change ${when}.</p>`;
+  return html`<p class="feed-impact"><strong>${fmtInt(i.skus)} ${i.skus === 1 ? 'SKU' : 'SKUs'}</strong> ${i.skus === 1 ? 'changes' : 'change'} ${when}: justified surcharges move <strong class="num">${signedWhole(i.annualCents)}</strong> a year at current volumes.</p>`;
+}
+
+function updateCard(u: FeedUpdate, impact: UpdateImpact | undefined, csrf: string, today: string) {
+  const f = u.after;
+  const title = f?.name ?? u.before?.name ?? u.code;
+  let detail: SafeHtml;
+  if (u.kind === 'withdrawn') {
+    detail = html`<p>This measure was removed from the feed, usually because it was entered in error or replaced by a measure with a new code. Accepting deletes it from your workspace. Published schedules keep their history.</p>`;
+  } else if (u.kind === 'changed' || u.adopts) {
+    detail = html`${u.adopts ? html`<p>You already have a custom measure with code <span class="mono">${u.code}</span>. Accepting replaces its values with the feed’s and links it to the feed.</p>` : ''}
+    ${u.changes.length
+      ? html`<div class="table-scroll"><table class="ledger feed-diff"><thead><tr><th scope="col">Field</th><th scope="col">Your workspace</th><th scope="col">Feed</th></tr></thead>
+      <tbody>${u.changes.map((c) => html`<tr><th scope="row">${FIELD_NAMES[c.field]}</th><td>${fieldValue(c.field, c.before)}</td><td><strong>${fieldValue(c.field, c.after)}</strong></td></tr>`)}</tbody></table></div>`
+      : html`<p class="muted">The values already match; accepting only links the measure.</p>`}`;
+  } else {
+    detail = html`<dl class="feed-facts">
+      <div><dt>Rate</dt><dd>${fmtBp(f!.rate_bp)}</dd></div>
+      <div><dt>Authority</dt><dd>${f!.authority}</dd></div>
+      <div><dt>Origins</dt><dd>${fieldValue('origins', f!.origins)}</dd></div>
+      <div><dt>HTS scope</dt><dd>${fieldValue('hts_prefixes', f!.hts_prefixes)}</dd></div>
+      <div><dt>Window</dt><dd>${fmtDate(f!.effective_from)} – ${f!.effective_to ? fmtDate(f!.effective_to) : 'open'}</dd></div>
+      ${f!.excluded_by ? html`<div><dt>Not stacked with</dt><dd>${fieldValue('excluded_by', f!.excluded_by)}</dd></div>` : ''}
+      ${f!.source_url ? html`<div><dt>Source</dt><dd>${fieldValue('source_url', f!.source_url)}</dd></div>` : ''}
+    </dl>
+    ${f!.notes ? html`<p class="muted small">${f!.notes}</p>` : ''}`;
+  }
+  return html`<article class="feed-update" aria-labelledby="fu-${u.code}">
+  <header>
+    ${KIND_CHIP[u.kind]()}
+    <h3 id="fu-${u.code}"><span class="mono">${u.code}</span> ${title}</h3>
+  </header>
+  ${detail}
+  ${impactLine(impact, today)}
+  <div class="feed-actions">
+    <form method="post" action="/app/feed/apply" data-submit-once>${csrfField(csrf)}<input type="hidden" name="code" value="${u.code}">
+      <button class="btn btn-primary btn-sm" type="submit">${u.kind === 'withdrawn' ? 'Remove Measure' : u.kind === 'new' && !u.adopts ? 'Add Measure' : 'Accept Change'}</button></form>
+    <form method="post" action="/app/feed/dismiss" data-submit-once>${csrfField(csrf)}<input type="hidden" name="code" value="${u.code}">
+      <button class="btn btn-sm" type="submit">Ignore</button></form>
+    ${u.measureId ? html`<a class="small" href="/app/measures/${u.measureId}">Open your measure</a>` : ''}
+  </div>
+</article>`;
+}
+
+const SYNC_TONE = { ok: 'ok', warning: 'under', error: 'over', running: 'neutral' } as const;
+const SYNC_LABEL = { ok: 'OK', warning: 'Partial', error: 'Failed', running: 'Running' } as const;
+
+export function feedView(
+  v: Viewer,
+  d: {
+    org: Org;
+    source: string;
+    intervalMinutes: number;
+    noticesEnabled: boolean;
+    updates: FeedUpdate[];
+    impacts: Map<string, UpdateImpact>;
+    syncs: FeedSync[];
+    notices: { notice: NoticeRow; skus: number }[];
+    noticeFilter: 'relevant' | 'mine' | 'all';
+    noticeCounts: { total: number; relevant: number; mine: number };
+    today: string;
+  },
+  flash: Flash | null,
+) {
+  const last = d.syncs.find((s) => s.status !== 'running') ?? null;
+  const every = d.intervalMinutes ? (d.intervalMinutes % 60 === 0 ? `every ${d.intervalMinutes / 60 === 1 ? 'hour' : `${d.intervalMinutes / 60} hours`}` : `every ${d.intervalMinutes} minutes`) : 'manually only';
+  return appPage(
+    v,
+    '/app/feed',
+    'Rate feed',
+    html`${pageHead(
+      'Rate feed',
+      'Rate feed',
+      html`<form method="post" action="/app/feed/sync" data-submit-once>${csrfField(v.csrf)}<button class="btn" type="submit">Check Now</button></form>`,
+      'Passline watches a feed of tariff measures. When a rate, scope or date changes, it shows up here with its effect on your catalog. Nothing in your workspace changes until you accept it.',
+    )}
+<section class="stats" aria-label="Feed status">
+  ${stat('Source', d.source, `Checked ${every}`)}
+  ${stat('Last check', last?.finished_at ? fmtDate(last.finished_at.slice(0, 10)) : 'Never', last?.finished_at ? html`${chip(SYNC_TONE[last.status], SYNC_LABEL[last.status])} at ${last.finished_at.slice(11, 16)} UTC` : 'Use Check Now to run the first check')}
+  ${stat('Waiting for review', fmtInt(d.updates.length), d.updates.length ? 'Updates to accept or ignore' : 'Your measures match the feed', d.updates.length ? 'under' : undefined)}
+  ${stat('Handling', d.org.feed_mode === 'auto' ? 'Automatic' : 'Review', html`${d.org.feed_mode === 'auto' ? 'New and changed measures apply on arrival.' : 'Each update waits for a person.'} <a href="/app/settings#feed">Change</a>`)}
+</section>
+
+<section class="panel feed-updates" aria-labelledby="updates-h">
+  <div class="panel-head">
+    <h2 id="updates-h">Updates waiting for review</h2>
+    ${d.updates.length > 1
+      ? html`<form method="post" action="/app/feed/apply" data-submit-once data-confirm="Apply all ${d.updates.length} updates to your measures?">${csrfField(v.csrf)}<input type="hidden" name="all" value="1"><button class="btn btn-primary btn-sm" type="submit">Accept All (${d.updates.length})</button></form>`
+      : ''}
+  </div>
+  ${d.updates.length
+    ? html`<div class="feed-list">${d.updates.map((u) => updateCard(u, d.impacts.get(u.code), v.csrf, d.today))}</div>
+      <p class="panel-foot muted small">Accepting re-evaluates every SKU straight away. Your published schedule doesn’t change: drift on the overview shows which surcharges to update in your next schedule.</p>`
+    : html`<div class="empty"><p>Every measure from the feed matches your workspace. Measures you added yourself are never touched by the feed.</p></div>`}
+</section>
+
+<div class="grid-2">
+  <section class="panel" aria-labelledby="notices-h">
+    <h2 id="notices-h">Federal Register notices</h2>
+    ${!d.noticesEnabled
+      ? html`<p class="muted">Notice collection is turned off on this server.</p>`
+      : html`<p class="muted small">Tariff documents from USTR, CBP, BIS and the White House. These are early warnings, not rates: Passline doesn’t change measures from them. If one affects your products before the feed reflects it, update the measure yourself.</p>
+        <nav class="seg" aria-label="Filter notices">${(
+          [
+            ['relevant', 'Tariff actions', d.noticeCounts.relevant],
+            ['mine', 'Mention my SKUs', d.noticeCounts.mine],
+            ['all', 'All', d.noticeCounts.total],
+          ] as const
+        ).map(
+          ([key, label, n]) =>
+            html`<a href="/app/feed${key === 'relevant' ? '' : `?notices=${key}`}#notices-h" ${d.noticeFilter === key ? raw('aria-current="true"') : ''}>${label} <span class="muted">${fmtInt(n)}</span></a>`,
+        )}</nav>
+        ${d.notices.length
+          ? html`<ul class="notice-list">${d.notices.map(({ notice: n, skus }) => {
+              const topics = n.topics ? n.topics.split(',') : [];
+              return html`<li>
+          <p class="small muted"><span class="num">${fmtDate(n.published_on)}</span>${n.doc_type ? ` · ${n.doc_type}` : ''}${n.effective_on ? html` · effective <span class="num">${fmtDate(n.effective_on)}</span>` : ''}</p>
+          <p><a href="${n.url}" rel="noopener noreferrer" target="_blank">${n.title}</a></p>
+          ${topics.length || skus
+            ? html`<p class="notice-tags">${topics.map((t) => chip('neutral', t))}${skus ? chip('under', `${fmtInt(skus)} of your SKUs${n.countries ? ` · ${n.countries.split(',').slice(0, 4).join(', ')}` : ''}`) : ''}</p>`
+            : ''}
+          ${n.agencies ? html`<p class="small muted">${n.agencies}</p>` : ''}
+          ${n.abstract ? html`<details><summary class="small">Summary</summary><p class="small">${n.abstract}</p></details>` : ''}
+        </li>`;
+            })}</ul>`
+          : html`<p class="muted">${d.noticeCounts.total === 0 ? 'No notices collected yet. They arrive with the next feed check.' : d.noticeFilter === 'mine' ? 'No recent tariff notices name both a country and a product your catalog carries.' : 'No notices match this filter.'}</p>`}`}
+  </section>
+  <section class="panel" aria-labelledby="syncs-h">
+    <h2 id="syncs-h">Check history</h2>
+    ${d.syncs.length
+      ? html`<ul class="sync-list">${d.syncs.map(
+        (s) => html`<li>
+        <span>${fmtStamp(s.finished_at ?? s.started_at)}<br><span class="small muted">${s.trigger === 'manual' ? 'Check Now' : s.trigger === 'schedule' ? 'Scheduled' : s.trigger}</span></span>
+        <span>${chip(SYNC_TONE[s.status], SYNC_LABEL[s.status])}<br><span class="small muted">${s.added + s.changed + s.withdrawn ? `${s.added} new, ${s.changed} changed, ${s.withdrawn} withdrawn` : 'No feed changes'}${s.notices ? `, ${s.notices} new ${s.notices === 1 ? 'notice' : 'notices'}` : ''}</span>${s.message ? html`<br><span class="small muted">${s.message}</span>` : ''}</span>
+      </li>`,
+      )}</ul>`
+      : html`<p class="muted">The feed hasn’t been checked yet.</p>`}
+  </section>
+</div>`,
     flash,
   );
 }
