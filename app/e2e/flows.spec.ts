@@ -194,3 +194,57 @@ test.describe('mobile', () => {
     await page.screenshot({ path: `${SHOTS}/10-mobile-overview.png`, fullPage: false });
   });
 });
+
+test('documentation is public, navigable, searchable and accessible', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('navigation', { name: 'Site' }).getByRole('link', { name: 'Docs' }).click();
+  await expect(page).toHaveURL(/\/docs$/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Passline documentation');
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/13-docs-home.png`, fullPage: true });
+
+  await page.getByRole('link', { name: /How surcharges are calculated/ }).first().click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('How surcharges are calculated');
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/14-docs-article.png`, fullPage: false });
+  await page.getByRole('navigation', { name: 'Previous and next pages' }).getByRole('link', { name: /Next/ }).click();
+  await expect(page).toHaveURL(/\/docs\/schedules$/);
+
+  const sidebar = page.getByRole('navigation', { name: 'Documentation', exact: true });
+  await sidebar.getByLabel('Search the documentation').fill('drift threshold');
+  await sidebar.getByRole('button', { name: 'Search' }).click();
+  await expect(page).toHaveURL(/\/docs\/search\?q=drift\+threshold/);
+  await auditA11y(page);
+  await page.getByRole('link', { name: /The drift threshold/ }).click();
+  await expect(page).toHaveURL(/\/docs\/drift#threshold$/);
+  await expect(page.locator('#threshold')).toBeInViewport();
+});
+
+test.describe('documentation on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test('collapses the navigation and has no horizontal overflow', async ({ page }) => {
+    for (const slug of ['', '/importing', '/measures', '/settings']) {
+      await page.goto(`/docs${slug}`);
+      await auditA11y(page);
+    }
+    await page.goto('/docs/importing');
+    await expect(page.getByRole('navigation', { name: 'Documentation', exact: true })).toBeHidden();
+    await page.getByText('Browse the documentation').click();
+    await expect(page.getByRole('navigation', { name: 'Documentation, compact' }).getByRole('link', { name: 'Monitor drift' })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/15-docs-mobile.png`, fullPage: false });
+  });
+});
+
+test('signed-in users reading the docs see a way back to the dashboard, not sign-in links', async ({ page }) => {
+  await signUp(page);
+  await page.getByRole('link', { name: 'Help' }).click();
+  await expect(page).toHaveURL(/\/docs$/);
+  const nav = page.getByRole('navigation', { name: 'Site' });
+  await expect(nav.getByRole('link', { name: 'Sign In' })).toHaveCount(0);
+  await expect(nav.getByRole('link', { name: 'Start Free Trial' })).toHaveCount(0);
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/16-docs-signed-in.png`, fullPage: false });
+  await nav.getByRole('link', { name: 'Back to Dashboard' }).click();
+  await expect(page).toHaveURL(/\/app$/);
+});
+

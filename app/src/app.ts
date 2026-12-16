@@ -10,6 +10,7 @@ import { Repo, SESSION_TTL_MS } from './repo/repo.js';
 import { RateLimiter, randomToken, safeEqual } from './auth/auth.js';
 import { publicRoutes } from './web/routes/public.js';
 import { appRoutes } from './web/routes/app.js';
+import { docsRoutes } from './web/routes/docs.js';
 import { plainPage, html } from './web/html.js';
 import { todayIso } from './domain/money.js';
 
@@ -143,6 +144,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
   app.get('/robots.txt', async (_r, reply) => reply.type('text/plain').send('User-agent: *\nDisallow: /app\nDisallow: /n/\n'));
 
   await app.register(publicRoutes);
+  await app.register(docsRoutes);
   await app.register(appRoutes, { prefix: '/app' });
 
   app.setNotFoundHandler((req, reply) => {

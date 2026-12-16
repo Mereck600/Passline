@@ -34,7 +34,7 @@ export interface Viewer {
   csrf: string;
 }
 
-const ASSET_VERSION = '8';
+const ASSET_VERSION = '9';
 
 function head(title: string, opts: { noindex?: boolean; description?: string } = {}) {
   return html`<meta charset="utf-8">
@@ -80,6 +80,7 @@ export function appPage(viewer: Viewer, active: string, title: string, body: Saf
     <a class="brand" href="/app">${brandMark()}<span>Passline</span></a>
     <nav class="mainnav" aria-label="Primary">${nav}</nav>
     <div class="who">
+      <a class="who-help" href="/docs">Help</a>
       <span class="who-org" translate="no">${viewer.orgName}</span>
       <form method="post" action="/logout">${csrfField(viewer.csrf)}<button class="linkish" type="submit">Sign Out</button></form>
     </div>

@@ -3,24 +3,30 @@ import { fmtCents, fmtBp, fmtDate, fmtInt } from '../../domain/money.js';
 import type { Schedule, ScheduleLine, Org } from '../../repo/repo.js';
 import type { BasisItem } from '../../domain/engine.js';
 
-function siteHeader() {
+/** Marketing header. Signed-in visitors (on public pages such as /docs) get a way back to the app instead of sign-in links. */
+export function siteHeader(active = '', signedIn = false) {
+  const docs = html`<a href="/docs" ${active === 'docs' ? raw('aria-current="page"') : ''}>Docs</a>`;
   return html`<header class="site-header">
   <div class="wrap site-header-inner">
-    <a class="brand" href="/">${brandMark()}<span>Passline</span></a>
+    <a class="brand" href="${signedIn ? '/app' : '/'}">${brandMark()}<span>Passline</span></a>
     <nav aria-label="Site">
-      <a href="/#how">How It Works</a>
+      ${signedIn
+        ? html`${docs}
+      <a class="btn btn-primary btn-sm" href="/app">Back to Dashboard</a>`
+        : html`<a href="/#how">How It Works</a>
       <a href="/#pricing">Pricing</a>
+      ${docs}
       <a href="/login">Sign In</a>
-      <a class="btn btn-primary btn-sm" href="/signup">Start Free Trial</a>
+      <a class="btn btn-primary btn-sm" href="/signup">Start Free Trial</a>`}
     </nav>
   </div>
 </header>`;
 }
 
-function siteFooter() {
+export function siteFooter() {
   return html`<footer class="site-footer">
   <div class="wrap footer-inner">
-    <p>${brandMark()} Passline. Tariff surcharge ledger for B2B distributors.</p>
+    <p>${brandMark()} <span>Passline. Tariff surcharge ledger for B2B distributors. <a href="/docs">Documentation</a></span></p>
     <p class="muted">Passline helps you document pricing decisions. It is not legal or customs-brokerage advice; confirm rates with your licensed broker.</p>
   </div>
 </footer>`;
