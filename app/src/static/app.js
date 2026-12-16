@@ -92,6 +92,80 @@
     if (p) window.print();
   });
 
+  // API reference console: send real requests with a key pasted on the page (kept in memory only).
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-try')) return;
+    e.preventDefault();
+    var out = form.querySelector('.try-out');
+    var statusEl = form.querySelector('.try-status');
+    var bodyEl = form.querySelector('.try-body');
+    var curlEl = form.querySelector('.try-curl');
+    var keyInput = document.getElementById('api-key');
+    var key = keyInput ? keyInput.value.trim() : '';
+    out.hidden = false;
+    if (!key) {
+      statusEl.textContent = 'Paste an API key in the box at the top of the page first.';
+      bodyEl.textContent = '';
+      curlEl.textContent = '';
+      if (keyInput) keyInput.focus();
+      return;
+    }
+    var method = form.dataset.method;
+    var path = form.dataset.path;
+    var query = [];
+    var missing = [];
+    form.querySelectorAll('input[data-in]').forEach(function (inp) {
+      var v = inp.value.trim();
+      if (inp.dataset.in === 'path') {
+        if (!v) missing.push(inp.name);
+        path = path.replace(':' + inp.name, encodeURIComponent(v));
+      } else if (v) query.push(encodeURIComponent(inp.name) + '=' + encodeURIComponent(v));
+    });
+    if (missing.length) {
+      statusEl.textContent = 'Fill in ' + missing.join(', ') + '.';
+      return;
+    }
+    var url = path + (query.length ? '?' + query.join('&') : '');
+    var headers = { Authorization: 'Bearer ' + key };
+    var bodyField = form.querySelector('[name="__body"]');
+    var body;
+    if (bodyField && bodyField.value.trim()) {
+      body = bodyField.value;
+      headers['Content-Type'] = form.hasAttribute('data-csv') ? 'text/csv' : 'application/json';
+    }
+    var idem = form.querySelector('[name="__idem"]');
+    if (idem && idem.value.trim()) headers['Idempotency-Key'] = idem.value.trim();
+    var dry = /dry_run=true/.test(url) || (body && /"dry_run"\s*:\s*true/.test(body));
+    if (form.hasAttribute('data-write') && !dry && !window.confirm('This request changes data in your workspace. Send it?')) return;
+
+    var curl = 'curl -X ' + method + " '" + location.origin + url + "'";
+    Object.keys(headers).forEach(function (h) {
+      curl += " \\\n  -H '" + h + ': ' + (h === 'Authorization' ? 'Bearer pl_live_…' : headers[h]) + "'";
+    });
+    if (body) curl += " \\\n  --data-binary @" + (headers['Content-Type'] === 'text/csv' ? 'catalog.csv' : 'body.json');
+    curlEl.textContent = curl;
+    statusEl.textContent = 'Sending…';
+    bodyEl.textContent = '';
+    var started = performance.now();
+    fetch(url, { method: method, headers: headers, body: body, credentials: 'omit', cache: 'no-store' })
+      .then(function (res) {
+        return res.text().then(function (text) {
+          var ms = Math.round(performance.now() - started);
+          var parts = [res.status + ' ' + res.statusText, ms + ' ms'];
+          ['request-id', 'passline-version', 'ratelimit-remaining', 'idempotent-replayed'].forEach(function (h) {
+            var v = res.headers.get(h);
+            if (v) parts.push(h + ': ' + v);
+          });
+          statusEl.textContent = parts.join(' · ');
+          try { bodyEl.textContent = JSON.stringify(JSON.parse(text), null, 2); } catch (_) { bodyEl.textContent = text; }
+        });
+      })
+      .catch(function (err) {
+        statusEl.textContent = 'The request did not complete: ' + err.message;
+      });
+  });
+
   // Auto-submit the status filter for faster triage.
   var status = document.getElementById('f-status');
   if (status && status.form) status.addEventListener('change', function () { status.form.requestSubmit ? status.form.requestSubmit() : status.form.submit(); });

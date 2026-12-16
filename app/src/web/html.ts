@@ -34,7 +34,7 @@ export interface Viewer {
   csrf: string;
 }
 
-const ASSET_VERSION = '11';
+const ASSET_VERSION = '13';
 
 function head(title: string, opts: { noindex?: boolean; description?: string } = {}) {
   return html`<meta charset="utf-8">
@@ -66,6 +66,7 @@ const NAV = [
   ['/app/schedules', 'Schedules'],
   ['/app/refunds', 'Refunds'],
   ['/app/settings', 'Settings'],
+  ['/app/developers', 'API'],
 ] as const;
 
 export function appPage(viewer: Viewer, active: string, title: string, body: SafeHtml, flash?: Flash | null) {
@@ -116,10 +117,11 @@ export function pageHead(eyebrow: string, title: string, actions?: SafeHtml, led
 </div>`;
 }
 
-export function stat(label: string, value: string, note?: string | SafeHtml, tone?: 'over' | 'under' | 'ok') {
+/** A labelled figure. Use `text: true` for word values (names, statuses), which may wrap; figures never do. */
+export function stat(label: string, value: string, note?: string | SafeHtml, tone?: 'over' | 'under' | 'ok', opts: { text?: boolean } = {}) {
   return html`<div class="stat ${tone ? `stat-${tone}` : ''}">
   <p class="eyebrow">${label}</p>
-  <p class="stat-value num">${value}</p>
+  <p class="stat-value ${opts.text ? 'stat-text' : 'num'}">${value}</p>
   ${note ? html`<p class="stat-note">${note}</p>` : ''}
 </div>`;
 }

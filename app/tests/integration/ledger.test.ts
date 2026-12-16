@@ -25,7 +25,7 @@ describe('catalog', () => {
     expect(r.statusCode).toBe(303);
     expect(r.headers.location).toContain('n=3&u=0');
     r = await c.post('/app/catalog/import', { csv: CSV.replace('10.00,30.00', '12.00,30.00') });
-    expect(r.headers.location).toContain('n=0&u=3');
+    expect(r.headers.location).toContain('n=0&u=1'); // only the SKU that changed counts as updated
     const list = await c.get('/app/catalog');
     expect(list.body).toContain('3 SKUs');
     expect(list.body).toContain('$12.00');

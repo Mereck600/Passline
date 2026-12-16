@@ -6,6 +6,7 @@
  * a number here wrong fails the build.
  */
 import { html, type SafeHtml } from '../html.js';
+import { API_DOCS } from './docs-api.js';
 
 export interface DocSection {
   id: string;
@@ -795,6 +796,7 @@ ${note(html`<p>The notice never shows your unit customs value, sell price, volum
       },
     ],
   },
+  ...API_DOCS,
 ];
 
 export const docBySlug = new Map(DOCS.map((d) => [d.slug, d]));

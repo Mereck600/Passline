@@ -177,7 +177,12 @@ test('CSV import via file picker', async ({ page }) => {
     buffer: Buffer.from('sku,description,hts,origin,unit value,unit price,annual units\nAA-1,Widget,8536.20.0040,CN,5,12,100\nAA-2,Gadget,7616.99.5190,MX,20,45,40\n'),
   });
   await expect(page.getByLabel('CSV contents')).toHaveValue(/AA-2/);
-  await page.getByRole('button', { name: 'Import SKUs' }).click();
+  await page.getByRole('button', { name: 'Review Import' }).click();
+  await expect(page.getByRole('heading', { name: 'Review your import' })).toBeVisible();
+  await auditA11y(page);
+  await expect(page.locator('.stat', { hasText: 'New SKUs' })).toContainText('2');
+  await page.screenshot({ path: `${SHOTS}/19-import-review.png`, fullPage: true });
+  await page.getByRole('button', { name: 'Confirm Import' }).click();
   await expect(page.locator('.flash', { hasText: 'Import complete: 2 added, 0 updated.' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'AA-1' })).toBeVisible();
 });
@@ -300,4 +305,35 @@ test.describe('rate feed on a phone', () => {
     await page.goto('/app/feed');
     await auditA11y(page);
   });
+});
+
+test('API: create a key, call the API from the reference console, see the request logged', async ({ page }) => {
+  await signUp(page, 'Harbor & Pine API');
+  await page.getByRole('button', { name: 'Load Sample Catalog' }).click();
+  await page.getByRole('link', { name: 'API', exact: true }).first().click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('API');
+  await page.getByLabel('Name').fill('BI export');
+  await page.getByRole('button', { name: 'Create Key' }).click();
+  const key = await page.getByLabel('New API key').inputValue();
+  expect(key).toMatch(/^pl_live_/);
+  await auditA11y(page);
+  await page.screenshot({ path: `${SHOTS}/20-api-keys.png`, fullPage: true });
+
+  await page.goto('/docs/api-reference');
+  await auditA11y(page);
+  await page.getByLabel('API key').fill(key);
+  const section = page.locator('section', { has: page.getByRole('heading', { name: 'Get a SKU' }) });
+  await section.getByText('Try it').click();
+  await section.getByRole('button', { name: 'Send Request' }).click();
+  await expect(section.locator('.try-status')).toContainText('200');
+  await expect(section.locator('.try-body')).toContainText('"FB-HX-0516"');
+  await expect(section.locator('.try-curl')).toContainText('Bearer pl_live_…');
+  await expect(section.locator('.try-curl')).not.toContainText(key);
+  await section.screenshot({ path: `${SHOTS}/21-api-console.png` });
+
+  await page.goto('/app/developers');
+  await expect(page.locator('td', { hasText: 'GET /api/v1/skus/FB-HX-0516' })).toBeVisible();
+
+  await page.goto('/docs/api#errors');
+  await expect(page.locator('#error-import-invalid')).toBeVisible();
 });

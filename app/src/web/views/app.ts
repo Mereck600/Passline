@@ -2,9 +2,10 @@ import { html, raw, appPage, pageHead, stat, chip, field, csrfField, type Viewer
 import { fmtCents, fmtCentsWhole, fmtBp, fmtDate, fmtInt } from '../../domain/money.js';
 import { isActiveOn, type Measure, type LineResult, type DriftStatus } from '../../domain/engine.js';
 import type { DashboardSummary, EvaluatedProduct, LineDiff } from '../../services/ledger.js';
-import type { Org, Product, Schedule, ScheduleLine, MeasureRow, FeedSync, NoticeRow, OutboxRow } from '../../repo/repo.js';
+import type { Org, Product, Schedule, ScheduleLine, MeasureRow, FeedSync, NoticeRow, OutboxRow, ApiKey, ApiRequestLog } from '../../repo/repo.js';
 import type { FeedUpdate, FeedField } from '../../domain/feed.js';
 import type { UpdateImpact } from '../../services/feed.js';
+import type { ImportPlan } from '../../services/catalog-import.js';
 import type { CatalogRow } from '../../domain/csv.js';
 import type { MeasureWorksheet } from '../../services/refunds.js';
 
@@ -160,6 +161,8 @@ const ACTIONS: Record<string, string> = {
   'feed.dismissed': 'Rate feed update ignored',
   'notify.subscribed': 'Email notifications turned on',
   'notify.unsubscribed': 'Email notifications turned off',
+  'api.key_created': 'API key created',
+  'api.key_revoked': 'API key revoked',
 };
 export const describeAction = (a: string) => ACTIONS[a] ?? a;
 
@@ -359,9 +362,62 @@ ${result && result.errors.length
     <textarea id="f-csv" name="csv" rows="14" spellcheck="false" autocomplete="off" class="mono" placeholder="sku,description,hts,origin,unit value,unit price,annual units…">${csvText}</textarea>
     <p class="hint">Recognised headers include sku, description, hts, origin (or country of origin), unit value (or cost), unit price (or price) and annual units.</p>
   </div>
-  <div class="form-actions"><button class="btn btn-primary" type="submit">Import SKUs</button><a class="btn" href="/app/catalog">Cancel</a></div>
-</form>`,
+  <div class="form-actions"><button class="btn btn-primary" type="submit" name="step" value="preview">Review Import</button><a class="btn" href="/app/catalog">Cancel</a></div>
+  <p class="muted small">You’ll see what changes, and how it moves your justified surcharges, before anything is saved.</p>
+</form>
+<p class="muted small api-hint">Importing the same file every week? Send it to the <a href="/app/developers">Passline API</a> from your ERP instead: the same checks, the same preview with <span class="mono">dry_run</span>, no copy and paste.</p>`,
     flash,
+  );
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  sku: 'SKU', description: 'Description', hts: 'HTS', origin: 'Origin', unit_value_cents: 'Unit value', unit_price_cents: 'Unit price', annual_units: 'Annual units',
+};
+function fieldText(f: string, v: unknown) {
+  if (f === 'unit_value_cents' || f === 'unit_price_cents') return fmtCents(Number(v));
+  if (f === 'annual_units') return fmtInt(Number(v));
+  if (f === 'hts') return fmtHts(String(v));
+  return String(v ?? '') || '(empty)';
+}
+
+export function importPreviewView(v: Viewer, csvText: string, plan: ImportPlan) {
+  const listed = plan.rows.filter((r) => r.action !== 'unchanged');
+  const nothing = listed.length === 0;
+  const delta = plan.impact.annual_justified_delta_cents;
+  return appPage(
+    v,
+    '/app/catalog',
+    'Review import',
+    html`${pageHead('Catalog', 'Review your import', undefined, nothing ? undefined : 'Nothing has been saved yet. Check the changes, then confirm.')}
+<section class="stats" aria-label="Import summary">
+  ${stat('New SKUs', fmtInt(plan.created))}
+  ${stat('Updated', fmtInt(plan.updated))}
+  ${stat('Unchanged', fmtInt(plan.unchanged), 'Already match your catalog')}
+  ${stat('Justified surcharges', `${signedWhole(delta)}/yr`, `${fmtInt(plan.impact.surcharge_changes)} SKUs change, at the uploaded volumes`, delta > 0 ? 'under' : delta < 0 ? 'ok' : undefined)}
+</section>
+${nothing ? html`<div class="flash flash-info" role="status">Every SKU in this file already matches your catalog. There is nothing to import.</div>` : ''}
+${listed.length
+  ? html`<section class="panel"><h2>Changes</h2><div class="table-scroll"><table class="ledger">
+  <thead><tr><th scope="col">SKU</th><th scope="col">Change</th><th scope="col">Fields</th><th scope="col" class="num">Justified surcharge</th></tr></thead>
+  <tbody>${listed.slice(0, 200).map(
+    (r) => html`<tr>
+    <td class="mono">${r.sku}</td>
+    <td>${r.action === 'create' ? chip('under', 'New') : chip('neutral', 'Update')}</td>
+    <td class="small">${r.action === 'create'
+      ? html`${fmtHts(r.after.hts)} · ${r.after.origin} · value ${fmtCents(r.after.unit_value_cents)} · price ${fmtCents(r.after.unit_price_cents)}`
+      : r.changed.map((f, i) => html`${i ? html`<br>` : ''}${FIELD_LABELS[f]}: ${fieldText(f, r.before![f as keyof Product])} → <strong>${fieldText(f, r.after[f as keyof CatalogRow])}</strong>`)}</td>
+    <td class="num">${r.surcharge_before_cents === null ? '' : html`${fmtCents(r.surcharge_before_cents)} → `}<strong>${fmtCents(r.surcharge_after_cents)}</strong></td>
+  </tr>`,
+  )}</tbody></table></div>
+  ${listed.length > 200 ? html`<p class="panel-foot muted small">Showing 200 of ${fmtInt(listed.length)} changes. All of them are applied when you confirm.</p>` : ''}</section>`
+  : ''}
+<form class="form-actions import-confirm" method="post" action="/app/catalog/import" data-submit-once>
+  ${csrfField(v.csrf)}
+  <textarea name="csv" hidden aria-label="CSV being imported">${csvText}</textarea>
+  ${nothing ? '' : html`<button class="btn btn-primary" type="submit" name="step" value="apply">Confirm Import</button>`}
+  <button class="btn" type="submit" name="step" value="edit" formnovalidate>Back to Edit</button>
+  <a class="btn" href="/app/catalog">Cancel</a>
+</form>`,
   );
 }
 
@@ -835,10 +891,10 @@ export function feedView(
       'Passline watches a feed of tariff measures. When a rate, scope or date changes, it shows up here with its effect on your catalog. Nothing in your workspace changes until you accept it.',
     )}
 <section class="stats" aria-label="Feed status">
-  ${stat('Source', d.source, `Checked ${every}`)}
-  ${stat('Last check', last?.finished_at ? fmtDate(last.finished_at.slice(0, 10)) : 'Never', last?.finished_at ? html`${chip(SYNC_TONE[last.status], SYNC_LABEL[last.status])} at ${last.finished_at.slice(11, 16)} UTC` : 'Use Check Now to run the first check')}
+  ${stat('Source', d.source, `Checked ${every}`, undefined, { text: true })}
+  ${stat('Last check', last?.finished_at ? fmtDate(last.finished_at.slice(0, 10)) : 'Never', last?.finished_at ? html`${chip(SYNC_TONE[last.status], SYNC_LABEL[last.status])} at ${last.finished_at.slice(11, 16)} UTC` : 'Use Check Now to run the first check', undefined, { text: true })}
   ${stat('Waiting for review', fmtInt(d.updates.length), d.updates.length ? 'Updates to accept or ignore' : 'Your measures match the feed', d.updates.length ? 'under' : undefined)}
-  ${stat('Handling', d.org.feed_mode === 'auto' ? 'Automatic' : 'Review', html`${d.org.feed_mode === 'auto' ? 'New and changed measures apply on arrival.' : 'Each update waits for a person.'} <a href="/app/settings#feed">Change</a>`)}
+  ${stat('Handling', d.org.feed_mode === 'auto' ? 'Automatic' : 'Review', html`${d.org.feed_mode === 'auto' ? 'New and changed measures apply on arrival.' : 'Each update waits for a person.'} <a href="/app/settings#feed">Change</a>`, undefined, { text: true })}
 </section>
 
 <section class="panel feed-updates" aria-labelledby="updates-h">
@@ -897,6 +953,115 @@ export function feedView(
       : html`<p class="muted">The feed hasn’t been checked yet.</p>`}
   </section>
 </div>`,
+    flash,
+  );
+}
+
+// ── Developers (API keys and request log) ──────────────────────────────
+
+export function developersView(
+  v: Viewer,
+  d: {
+    keys: ApiKey[];
+    requests: ApiRequestLog[];
+    errorsOnly: boolean;
+    newKey: { token: string; name: string; scope: 'read' | 'write' } | null;
+    origin: string;
+    version: string;
+    errors: Record<string, string>;
+    form: { name: string; scope: string };
+  },
+  flash: Flash | null,
+) {
+  const active = d.keys.filter((k) => !k.revoked_at);
+  const sample = d.newKey?.token ?? 'pl_live_YOUR_KEY';
+  return appPage(
+    v,
+    '/app/developers',
+    'API',
+    html`${pageHead(
+      'Developers',
+      'API',
+      html`<a class="btn" href="/docs/api-reference">API Reference</a>`,
+      'Connect Passline to your ERP, e-commerce platform or BI tool: upload SKUs on a schedule, pull live surcharges into invoices, and get drift and rate changes without opening the site.',
+    )}
+${d.newKey
+  ? html`<section class="panel newkey" aria-labelledby="newkey-h">
+  <h2 id="newkey-h">Copy your new key now</h2>
+  <p>This is the only time the full key for <strong>${d.newKey.name}</strong> is shown. Store it in your integration’s secret manager; anyone with it can ${d.newKey.scope === 'write' ? 'read and change' : 'read'} this workspace’s data.</p>
+  <div class="share-row"><input id="new-key" readonly value="${d.newKey.token}" aria-label="New API key" spellcheck="false"><button class="btn btn-primary" type="button" data-copy="new-key">Copy Key</button></div>
+</section>`
+  : ''}
+<div class="grid-2">
+  <section class="panel" aria-labelledby="keys-h">
+    <h2 id="keys-h">API keys</h2>
+    ${d.keys.length
+      ? html`<div class="table-scroll"><table class="ledger">
+      <thead><tr><th scope="col">Name</th><th scope="col">Key</th><th scope="col">Access</th><th scope="col">Last used</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>${d.keys.map(
+        (k) => html`<tr${k.revoked_at ? raw(' class="revoked"') : ''}>
+        <td>${k.name}<br><span class="muted small">Created ${k.created_at.slice(0, 10)} · version ${k.version}</span></td>
+        <td class="mono small">${k.prefix}…</td>
+        <td>${k.revoked_at ? chip('neutral', 'Revoked') : k.scope === 'write' ? chip('under', 'Read and write') : chip('ok', 'Read only')}</td>
+        <td class="small">${k.last_used_at ? `${k.last_used_at.slice(0, 16)} UTC` : 'Never'}</td>
+        <td>${k.revoked_at
+          ? ''
+          : html`<form method="post" action="/app/developers/keys/${k.id}/revoke" data-submit-once data-confirm="Revoke ${k.name}? Integrations using it stop working immediately.">${csrfField(v.csrf)}<button class="btn btn-sm" type="submit">Revoke</button></form>`}</td>
+      </tr>`,
+      )}</tbody></table></div>`
+      : html`<p class="muted">No keys yet. Create one to start.</p>`}
+    <form class="form newkey-form" method="post" action="/app/developers/keys" novalidate data-submit-once>
+      ${csrfField(v.csrf)}
+      <h3 class="small-h">Create a key</h3>
+      ${field('Name', 'name', d.form.name, { required: true, maxlength: 60, error: d.errors.name, placeholder: 'NetSuite nightly sync', hint: 'Say where it’s used, so you know what breaks if you revoke it.' })}
+      <fieldset class="field radio-group">
+        <legend>Access</legend>
+        <label><input type="radio" name="scope" value="read" ${d.form.scope !== 'write' ? raw('checked') : ''}> Read only: export SKUs, schedules, drift and measures</label>
+        <label><input type="radio" name="scope" value="write" ${d.form.scope === 'write' ? raw('checked') : ''}> Read and write: also upload and delete SKUs, and act on rate feed updates</label>
+      </fieldset>
+      <div class="form-actions"><button class="btn btn-primary" type="submit">Create Key</button></div>
+    </form>
+    <p class="muted small">${fmtInt(active.length)} active ${active.length === 1 ? 'key' : 'keys'}. New keys use API version ${d.version}. A key keeps its version, so later API changes never break an integration that is already running.</p>
+  </section>
+  <aside class="side">
+    <section class="panel" aria-labelledby="qs-h">
+      <h2 id="qs-h">Quick start</h2>
+      <p class="small">Pull the surcharges your live schedule charges:</p>
+      <pre class="code" tabindex="0">curl ${d.origin}/api/v1/schedules/live/lines \\
+  -H "Authorization: Bearer ${sample}"</pre>
+      <p class="small">Preview a catalog upload without saving:</p>
+      <pre class="code" tabindex="0">curl ${d.origin}/api/v1/skus/import?dry_run=true \\
+  -H "Authorization: Bearer ${sample}" \\
+  -H "Content-Type: text/csv" \\
+  --data-binary @catalog.csv</pre>
+      <p class="small"><a href="/docs/api">Read the API guide</a> or <a href="/docs/api-reference">try requests in the reference</a>.</p>
+    </section>
+  </aside>
+</div>
+<section class="panel" aria-labelledby="log-h">
+  <div class="panel-head">
+    <h2 id="log-h">Recent requests</h2>
+    <nav class="seg" aria-label="Filter requests">
+      <a href="/app/developers#log-h" ${!d.errorsOnly ? raw('aria-current="true"') : ''}>All</a>
+      <a href="/app/developers?log=errors#log-h" ${d.errorsOnly ? raw('aria-current="true"') : ''}>Errors</a>
+    </nav>
+  </div>
+  ${d.requests.length
+    ? html`<div class="table-scroll"><table class="ledger compact">
+    <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Request</th><th scope="col">Status</th><th scope="col" class="num">Time</th><th scope="col">Key</th><th scope="col">Request ID</th></tr></thead>
+    <tbody>${d.requests.map(
+      (r) => html`<tr>
+      <td class="small">${r.created_at}</td>
+      <td class="mono small">${r.method} ${r.path}</td>
+      <td>${chip(r.status >= 500 ? 'over' : r.status >= 400 ? 'under' : 'ok', String(r.status))}${r.error_code ? html` <span class="small muted mono">${r.error_code}</span>` : ''}</td>
+      <td class="num small">${fmtInt(r.duration_ms)} ms</td>
+      <td class="small">${r.key_name ?? '—'}</td>
+      <td class="mono small">${r.request_id}</td>
+    </tr>`,
+    )}</tbody></table></div>
+    <p class="panel-foot muted small">Every API response carries its Request ID in a request-id header and in error bodies. Quote it when you contact support.</p>`
+    : html`<div class="empty"><p>${d.errorsOnly ? 'No failed requests recently.' : 'No API requests yet. Requests made with your keys appear here with their status and timing.'}</p></div>`}
+</section>`,
     flash,
   );
 }

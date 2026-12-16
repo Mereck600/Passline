@@ -101,6 +101,31 @@ const MEASURE_SET = `name=@name, authority=@authority, rate_bp=@rate_bp, hts_pre
 
 export const SESSION_TTL_MS = 14 * 24 * 3600 * 1000;
 
+export interface ApiKey {
+  id: number;
+  org_id: number;
+  name: string;
+  prefix: string;
+  scope: 'read' | 'write';
+  version: string;
+  created_by: number | null;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+export interface ApiRequestLog {
+  id: number;
+  key_id: number | null;
+  key_name: string | null;
+  method: string;
+  path: string;
+  status: number;
+  duration_ms: number;
+  request_id: string;
+  error_code: string;
+  created_at: string;
+}
+
 export class Repo {
   private s;
   /** Per-org write generation: any mutation bumps it, invalidating in-memory caches (single process). */
@@ -200,6 +225,24 @@ export class Repo {
       allNoticeText: p('SELECT id, title, abstract FROM feed_notices'),
       setNoticeAnalysis: p('UPDATE feed_notices SET relevance = @relevance, countries = @countries, hts = @hts, topics = @topics WHERE id = @id'),
       pruneNotices: p('DELETE FROM feed_notices WHERE id NOT IN (SELECT id FROM feed_notices ORDER BY published_on DESC, id DESC LIMIT 300)'),
+      // public API
+      insKey: p(`INSERT INTO api_keys (org_id, name, prefix, key_hash, scope, version, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+      keyByHash: p('SELECT * FROM api_keys WHERE key_hash = ?'),
+      keys: p('SELECT id, org_id, name, prefix, scope, version, created_by, created_at, last_used_at, revoked_at FROM api_keys WHERE org_id = ? ORDER BY revoked_at IS NOT NULL, id DESC'),
+      revokeKey: p(`UPDATE api_keys SET revoked_at = datetime('now') WHERE org_id = ? AND id = ? AND revoked_at IS NULL`),
+      touchKey: p(`UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?`),
+      idemGet: p('SELECT request_hash, status, body, created_ms FROM api_idempotency WHERE key_id = ? AND idem_key = ?'),
+      idemPut: p('INSERT OR REPLACE INTO api_idempotency (key_id, idem_key, request_hash, status, body, created_ms) VALUES (?, ?, ?, ?, ?, ?)'),
+      idemPurge: p('DELETE FROM api_idempotency WHERE created_ms < ?'),
+      insReq: p(`INSERT INTO api_requests (org_id, key_id, method, path, status, duration_ms, request_id, error_code) VALUES (@org_id, @key_id, @method, @path, @status, @duration_ms, @request_id, @error_code)`),
+      reqs: p(`SELECT r.*, k.name AS key_name FROM api_requests r LEFT JOIN api_keys k ON k.id = r.key_id
+               WHERE r.org_id = ? AND (? = 0 OR r.status >= 400) ORDER BY r.id DESC LIMIT ?`),
+      pruneReqs: p('DELETE FROM api_requests WHERE org_id = ? AND id <= (SELECT id FROM api_requests WHERE org_id = ? ORDER BY id DESC LIMIT 1 OFFSET 2000)'),
+      productsAfter: p(`SELECT * FROM products WHERE org_id = @org_id AND updated_at >= @since
+                        AND (sku > @sku COLLATE NOCASE OR (sku = @sku COLLATE NOCASE AND id > @id))
+                        ORDER BY sku COLLATE NOCASE, id LIMIT @limit`),
+      linesAfter: p(`SELECT * FROM schedule_lines WHERE schedule_id = ? AND sku > ? COLLATE NOCASE ORDER BY sku COLLATE NOCASE LIMIT ?`),
+      scheduleByVersionAny: p('SELECT * FROM schedules WHERE org_id = ? AND version = ?'),
       insAudit: p('INSERT INTO audit_log (org_id, user_id, action, detail) VALUES (?, ?, ?, ?)'),
       audit: p(`SELECT a.*, u.name AS user_name FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
                 WHERE a.org_id = ? ORDER BY a.id DESC LIMIT ?`),
@@ -360,6 +403,45 @@ export class Repo {
   markEmailSkipped = (id: number, reason: string) => void this.s.emailSkip.run(reason, id);
   emailsForUser = (userId: number, limit = 10) => this.s.emailsForUser.all(userId, limit) as OutboxRow[];
   allEmails = (limit = 50) => this.s.allEmails.all(limit) as OutboxRow[];
+
+  // ── public API ──────────────────────────────────────────────────
+  private keyTouched = new Map<number, number>();
+  private reqInserts = 0;
+  createApiKey(orgId: number, userId: number, name: string, scope: 'read' | 'write', version: string) {
+    const token = `pl_live_${randomToken(24)}`;
+    const id = Number(this.s.insKey.run(orgId, name, token.slice(0, 12), sha256(token), scope, version, userId).lastInsertRowid);
+    this.audit(orgId, userId, 'api.key_created', `${name} (${scope === 'write' ? 'read and write' : 'read only'})`);
+    return { id, token };
+  }
+  apiKeyByToken = (token: string) => this.s.keyByHash.get(sha256(token)) as ApiKey | undefined;
+  apiKeys = (orgId: number) => this.s.keys.all(orgId) as ApiKey[];
+  revokeApiKey(orgId: number, userId: number, id: number) {
+    const k = this.apiKeys(orgId).find((x) => x.id === id);
+    if (!k || this.s.revokeKey.run(orgId, id).changes !== 1) return false;
+    this.audit(orgId, userId, 'api.key_revoked', k.name);
+    return true;
+  }
+  /** Record use, at most once a minute per key, so reads don't turn into a write per request. */
+  touchApiKey(id: number, now = Date.now()) {
+    if (now - (this.keyTouched.get(id) ?? 0) < 60_000) return;
+    this.keyTouched.set(id, now);
+    this.s.touchKey.run(id);
+  }
+  idempotencyGet = (keyId: number, idemKey: string) =>
+    this.s.idemGet.get(keyId, idemKey) as { request_hash: string; status: number; body: string; created_ms: number } | undefined;
+  idempotencyPut = (keyId: number, idemKey: string, hash: string, status: number, body: string, now = Date.now()) =>
+    void this.s.idemPut.run(keyId, idemKey, hash, status, body, now);
+  purgeIdempotency = (olderThanMs: number) => this.s.idemPurge.run(olderThanMs).changes;
+  logApiRequest(r: { org_id: number; key_id: number | null; method: string; path: string; status: number; duration_ms: number; request_id: string; error_code: string }) {
+    this.s.insReq.run(r);
+    if (++this.reqInserts % 200 === 0) this.s.pruneReqs.run(r.org_id, r.org_id);
+  }
+  apiRequests = (orgId: number, limit = 50, errorsOnly = false) => this.s.reqs.all(orgId, errorsOnly ? 1 : 0, limit) as ApiRequestLog[];
+  /** Keyset page of products ordered by SKU (case-insensitive), then id. */
+  productsPage = (orgId: number, after: { sku: string; id: number } | null, limit: number, since = '') =>
+    this.s.productsAfter.all({ org_id: orgId, sku: after?.sku ?? '', id: after?.id ?? 0, limit, since }) as Product[];
+  linesPage = (scheduleId: number, afterSku: string, limit: number) => this.s.linesAfter.all(scheduleId, afterSku, limit) as ScheduleLine[];
+  scheduleByVersion = (orgId: number, version: number) => this.s.scheduleByVersionAny.get(orgId, version) as Schedule | undefined;
 
   // ── schedules ───────────────────────────────────────────────────
   schedules = (orgId: number) => this.s.schedules.all(orgId) as Schedule[];

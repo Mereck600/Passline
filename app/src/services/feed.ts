@@ -236,7 +236,7 @@ export class FeedService {
   }
 
   /** Ignore an update. The same revision is not offered again; a later feed change is. */
-  dismiss(orgId: number, userId: number, code: string): boolean {
+  dismiss(orgId: number, userId: number | null, code: string): boolean {
     const u = this.pending(orgId).find((x) => x.code.toLowerCase() === code.toLowerCase());
     if (!u) return false;
     if (u.measureId && u.kind !== 'new') this.repo.ackFeedRevision(orgId, u.measureId, u.revision);

@@ -3,7 +3,7 @@ import { checkSessionCsrf, sendHtml } from '../../app.js';
 import type { Flash, Viewer } from '../html.js';
 import {
   dashboardView, catalogView, productNewView, productView, productFormFrom, importView, measuresView,
-  measureFormView, measureFormFrom, schedulesView, scheduleView, settingsView, feedView,
+  measureFormView, measureFormFrom, schedulesView, scheduleView, settingsView, feedView, developersView, importPreviewView,
   type ProductForm, type MeasureForm,
 } from '../views/app.js';
 import { evaluateCatalog, summarize, buildScheduleLines, diffLines, policyOf } from '../../services/ledger.js';
@@ -11,6 +11,7 @@ import { computeLine, drift, normHts } from '../../domain/engine.js';
 import { mapCatalog, toCsv, type CatalogRow } from '../../domain/csv.js';
 import { parseBp, parseCents, isIsoDate } from '../../domain/money.js';
 import { loadSampleCatalog } from '../../db/seed.js';
+import { planImport, applyImport } from '../../services/catalog-import.js';
 import type { MeasureInput } from '../../repo/repo.js';
 import { buildWorksheet, type HistLine } from '../../services/refunds.js';
 import { refundableExposure } from '../../services/ledger.js';
@@ -33,6 +34,7 @@ const MESSAGES: Record<string, Flash> = {
   csrf: { kind: 'error', text: 'Your form expired. Reload the page and try again.' },
   fdismissed: { kind: 'ok', text: 'Update ignored. Passline will offer it again only if the feed changes it.' },
   fnone: { kind: 'info', text: 'That update is no longer pending.' },
+  revoked: { kind: 'ok', text: 'Key revoked. Requests using it now fail with api_key_revoked.' },
   fskip: { kind: 'info', text: 'The feed was checked less than a minute ago. Try again shortly.' },
   nsaved: { kind: 'ok', text: 'Notification settings saved.' },
   tsent: { kind: 'ok', text: 'Test email queued. Its delivery status is listed below.' },
@@ -278,9 +280,14 @@ export async function appRoutes(app: FastifyInstance) {
       const errs = res.errors.length ? res.errors : [{ line: 1, message: 'No SKU rows found.' }];
       return sendHtml(reply, importView(viewer(app, req), text.slice(0, 200_000), { errors: errs }, null), 422);
     }
-    const { inserted, updated } = app.repo.upsertProducts(o.id, res.rows);
-    app.repo.audit(o.id, req.session!.user_id, 'catalog.import', `${inserted} added, ${updated} updated`);
-    return go(reply, `/app/catalog?m=imported&n=${inserted}&u=${updated}`);
+    const step = str(body(req).step);
+    if (step === 'edit') return sendHtml(reply, importView(viewer(app, req), text, null, null));
+    const plan = planImport(app.repo, o, res.rows, app.today());
+    // The form always reviews first; a POST without a step (older forms, scripts) imports directly.
+    if (step === 'preview') return sendHtml(reply, importPreviewView(viewer(app, req), text, plan));
+    const { created, updated } = applyImport(app.repo, o.id, plan);
+    if (created + updated) app.repo.audit(o.id, req.session!.user_id, 'catalog.import', `${created} added, ${updated} updated`);
+    return go(reply, `/app/catalog?m=imported&n=${created}&u=${updated}`);
   });
 
   const productPage = (req: FastifyRequest, reply: FastifyReply, id: number, form?: ProductForm, errors: Record<string, string> = {}, code = 200) => {
@@ -427,6 +434,54 @@ export async function appRoutes(app: FastifyInstance) {
     const o = org(req);
     const ok = app.feed.dismiss(o.id, req.session!.user_id, str(body(req).code).slice(0, 40));
     return go(reply, `/app/feed?m=${ok ? 'fdismissed' : 'fnone'}`);
+  });
+
+  // ── Developers: API keys and request log ─────────────────────────
+  const developersPage = (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    extra: { newKey?: { token: string; name: string; scope: 'read' | 'write' }; errors?: Record<string, string>; form?: { name: string; scope: string } } = {},
+    code = 200,
+  ) => {
+    const o = org(req);
+    const errorsOnly = str((req.query as Record<string, string | undefined>).log) === 'errors';
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol;
+    return sendHtml(
+      reply,
+      developersView(viewer(app, req), {
+        keys: app.repo.apiKeys(o.id),
+        requests: app.repo.apiRequests(o.id, 50, errorsOnly),
+        errorsOnly,
+        newKey: extra.newKey ?? null,
+        origin: `${proto}://${req.headers.host}`,
+        version: app.apiVersions.latest,
+        errors: extra.errors ?? {},
+        form: extra.form ?? { name: '', scope: 'read' },
+      }, flashFrom(req)),
+      code,
+    );
+  };
+
+  app.get('/developers', async (req, reply) => developersPage(req, reply));
+
+  app.post('/developers/keys', async (req, reply) => {
+    const s = req.session!;
+    const b = body(req);
+    const form = { name: str(b.name).trim().slice(0, 60), scope: str(b.scope) === 'write' ? 'write' : 'read' };
+    const errors: Record<string, string> = {};
+    if (!form.name) errors.name = 'Name the key after the system that will use it.';
+    if (app.repo.apiKeys(s.org_id).filter((k) => !k.revoked_at).length >= 20) errors.name = 'This workspace has 20 active keys. Revoke one you no longer use first.';
+    if (Object.keys(errors).length) return developersPage(req, reply, { errors, form }, 422);
+    const scope = form.scope as 'read' | 'write';
+    const { token } = app.repo.createApiKey(s.org_id, s.user_id, form.name, scope, app.apiVersions.latest);
+    // Rendered directly (never redirected) so the key is never in a URL or history; responses are no-store.
+    return developersPage(req, reply, { newKey: { token, name: form.name, scope } });
+  });
+
+  app.post('/developers/keys/:id/revoke', async (req, reply) => {
+    const s = req.session!;
+    app.repo.revokeApiKey(s.org_id, s.user_id, idParam(req));
+    return go(reply, '/app/developers?m=revoked');
   });
 
   // ── Schedules ────────────────────────────────────────────────────

@@ -17,6 +17,8 @@ import { FeedService, type FeedConfig } from './services/feed.js';
 import { Mailer, LogTransport, type MailerOptions } from './services/email.js';
 import { queueFeedDigests } from './services/notify.js';
 import { emailRoutes } from './web/routes/email.js';
+import { apiPlugin, IDEMPOTENCY_TTL_MS, type ApiOptions } from './api/plugin.js';
+import { API_VERSIONS, type Versioning } from './api/versions.js';
 
 export interface AppOptions {
   dbFile?: string;
@@ -30,6 +32,8 @@ export interface AppOptions {
   feed?: FeedConfig;
   /** Outgoing email. Defaults to the log transport with no background worker. */
   email?: Partial<MailerOptions>;
+  /** Public API settings; `versions` replaces the version history (tests). */
+  api?: ApiOptions & { versions?: Versioning };
 }
 
 export interface SessionInfo {
@@ -49,6 +53,7 @@ declare module 'fastify' {
     secureCookies: boolean;
     feed: FeedService;
     mailer: Mailer;
+    apiVersions: Versioning;
   }
   interface FastifyRequest {
     session: SessionInfo | null;
@@ -87,12 +92,18 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
     logger: opts.logger ?? false,
     bodyLimit: 3 * 1024 * 1024,
     trustProxy: true,
+    // Hard limits on slow clients: the whole request must arrive within 30 s, and idle sockets close.
+    requestTimeout: 30_000,
+    connectionTimeout: 60_000,
+    keepAliveTimeout: 10_000,
+    genReqId: () => `req_${randomToken(12)}`,
   });
   const db = opts.db ?? openDb(opts.dbFile ?? ':memory:');
   app.decorate('repo', new Repo(db));
   app.decorate('today', opts.today ?? (() => todayIso()));
   app.decorate('loginLimiter', new RateLimiter(opts.loginLimit?.max ?? 10, opts.loginLimit?.windowMs ?? 15 * 60 * 1000));
   app.decorate('secureCookies', opts.secureCookies ?? false);
+  app.decorate('apiVersions', opts.api?.versions ?? API_VERSIONS);
   app.decorate('feed', new FeedService(app.repo, opts.feed ?? {}, app.log));
   app.decorate('mailer', new Mailer(app.repo, { transport: new LogTransport(app.log), log: app.log, ...opts.email }));
   // After each feed check: queue digests for workspaces with something new, then send what's due.
@@ -131,6 +142,8 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
   // Cross-origin POST guard (defence in depth on top of CSRF tokens + SameSite).
   app.addHook('preHandler', async (req, reply) => {
     if (req.method !== 'POST') return;
+    // The API authenticates with keys, never cookies, so cross-site requests can't ride a session.
+    if (req.url.startsWith('/api/')) return;
     const origin = req.headers.origin;
     if (origin && origin !== 'null') {
       try {
@@ -159,12 +172,13 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
     db.prepare('SELECT 1').get();
     return { ok: true };
   });
-  app.get('/robots.txt', async (_r, reply) => reply.type('text/plain').send('User-agent: *\nDisallow: /app\nDisallow: /n/\n'));
+  app.get('/robots.txt', async (_r, reply) => reply.type('text/plain').send('User-agent: *\nDisallow: /app\nDisallow: /n/\nDisallow: /api/\n'));
 
   await app.register(publicRoutes);
   await app.register(docsRoutes);
   await app.register(emailRoutes);
   await app.register(appRoutes, { prefix: '/app' });
+  await app.register(apiPlugin, { prefix: '/api/v1', ...opts.api });
 
   app.setNotFoundHandler((req, reply) => {
     reply
@@ -195,7 +209,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
   });
 
   // Hourly housekeeping.
-  const timer = setInterval(() => app.repo.purgeSessions(), 3600_000);
+  const timer = setInterval(() => {
+    app.repo.purgeSessions();
+    app.repo.purgeIdempotency(Date.now() - IDEMPOTENCY_TTL_MS);
+  }, 3600_000);
   timer.unref();
   app.feed.start();
   app.mailer.start();

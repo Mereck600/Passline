@@ -125,6 +125,7 @@ main.wrap { padding-top: 28px; padding-bottom: 64px; outline: none; }
 .stat { padding: 18px 20px; border-left: 1px solid var(--rule); min-width: 0; }
 .stat:first-child { border-left: 0; }
 .stat-value { font: 600 28px/1.1 var(--serif); margin: 0 0 6px; text-align: left; }
+.stat-text { font-size: 22px; line-height: 1.2; overflow-wrap: break-word; hyphens: manual; }
 .stat-note { font-size: 13px; color: var(--ink-3); margin: 0; }
 .stat-over .stat-value { color: var(--over); }
 .stat-under .stat-value { color: var(--under); }
@@ -337,6 +338,30 @@ table.pricing { width: 100%; border-collapse: collapse; background: var(--surfac
 .radio-group legend { font-weight: 600; font-size: 14px; margin-bottom: 6px; padding: 0; }
 .radio-group label { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; margin: 4px 0; }
 .radio-group input[type="radio"], .check input[type="checkbox"] { width: auto; min-height: 0; flex: none; margin: 3px 0 0; padding: 0; }
+
+/* Developers */
+.newkey { border-color: var(--accent); margin-bottom: 24px; }
+.api-hint { margin-top: 12px; }
+.import-confirm { margin-top: 20px; }
+.newkey-form { margin-top: 20px; border-top: 1px solid var(--rule); padding-top: 4px; }
+tr.revoked td { color: var(--ink-3); }
+.panel pre.code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
+
+/* API reference */
+.endpoint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 15px; }
+.endpoint code { font: 600 14px var(--mono); overflow-wrap: anywhere; }
+.method { font: 700 11px/1 var(--mono); letter-spacing: .04em; padding: 4px 6px; border-radius: var(--r-sm); background: var(--accent-wash); color: var(--accent-ink); }
+.method-post { background: var(--under-wash); color: var(--under); }
+.method-delete { background: var(--over-wash); color: var(--over); }
+.try { border: 1px solid var(--rule); border-radius: var(--r-lg); margin: 0 0 1.4em; background: var(--surface); }
+.try > summary { cursor: pointer; padding: 10px 14px; font-weight: 600; font-size: 14px; }
+.try form { padding: 4px 14px 14px; }
+.try .try-field { max-width: 420px; }
+.try textarea { width: 100%; font: 13px/1.5 var(--mono); }
+.try-out { margin-top: 12px; }
+.try-out pre.code { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.try-status { font-family: var(--mono); }
+.api-key-field { max-width: 420px; }
 
 /* Documentation */
 .site-header nav a[aria-current="page"] { color: var(--ink); font-weight: 600; }
